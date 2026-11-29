@@ -1,8 +1,8 @@
 # 极悦界 Folia 原版歌词动画原生 1:1 复刻技术方案
 
-> **版本：1.3**  
+> **版本：1.4**  
 > **日期：2026-11-30**  
-> **本次修订：补充 Folia 18 种内建动画的原生移植难度评估，强化统一渲染基础设施方案，并调整验证策略，避免对已移植效果进行无目的重复验证。**
+> **本次修订：补充成熟开源渲染基础设施调研、选型建议，以及基于歌曲封面的自动取色与高区分度动态配色系统。**
 
 ## 1. 文档定位与事实边界
 
@@ -547,4 +547,252 @@ interface FoliaVisualizer {
 - 对目标设备上的崩溃、严重掉帧、内存持续增长和明显发热问题进行必要排查。
 
 不要求为形式而重复采集所有模式的全套关键帧，也不要求每次代码改动都重新完成跨设备矩阵。只有当共享基础设施变化或实际问题涉及多个模式时，才扩大回归范围。
+
+
+
+## 19. 成熟开源渲染基础设施调研与选型建议
+
+### 19.1 调研结论
+
+有成熟开源项目可以直接复用，但没有一个项目能够不经适配就完整承载 Folia 的全部 18 种模式。
+
+Folia 混合使用普通二维文字动画、Canvas 2D、自建 WebGL、PixiJS 和 Three.js。成熟项目通常只覆盖其中一个技术层面。正确策略是复用经过验证的底层组件和引擎能力，由极悦界提供统一的歌词/媒体时钟、资源生命周期和效果适配层；不应把某一个游戏引擎或 3D 引擎当作 Folia 的完整替代品。
+
+### 19.2 候选项目对比
+
+| 项目 | 可复用能力 | 适配 Folia 的价值 | 局限与风险 | 建议 |
+|---|---|---|---|---|
+| React Native Skia | 高性能二维绘制、路径、图片、文字、渐变、Shader/图像滤镜；与 RN 集成 | 适合二维文字、装饰、图片和部分 Canvas 类效果 | 不是完整 3D 引擎；与 GLES 独立 Surface/纹理互通需要处理；版本必须匹配 RN | 优先评估为 2D 后端 |
+| Google Filament | Android 原生实时 3D 渲染、材质、灯光、相机、阴影、后处理、glTF | 可复用成熟 3D 渲染基础设施，适合作为 Diorama/Metaphor/Machi 的候选技术底座 | 核心定位是 PBR 3D；不等于 Pixi 场景树，也不能直接承接所有 Folia 自定义 WebGL/Pixi Shader | 作为 3D 专项候选，不作为全局唯一渲染引擎 |
+| libGDX | Android OpenGL ES 2/3、SpriteBatch、Mesh、Shader、纹理、相机、粒子和 2D/3D 游戏框架 | 有成熟图形基础设施，可借鉴或复用部分底层能力 | 是游戏框架，不是轻量 RN 渲染插件；生命周期、输入、资源管理和主循环可能与 RN/播放页重复 | 不建议直接整体引入；仅在具体模块明显减少工作量时考虑 |
+| Rajawali | Android OpenGL ES 2/3 3D 引擎、场景、相机、材质、动画和粒子 | 与 Android 原生 3D 场景需求接近，可作为 Filament 之外的比较对象 | 需进一步核对当前维护活跃度、Android/AGP/Kotlin 兼容性、设备覆盖和自定义 Shader 能力 | 备选研究对象，未完成维护与集成评估前不进入主架构 |
+| Android GLSurfaceView / EGL / GLES | Android 原生 GL Surface、上下文、线程与 GLES API | 对 Nebbia、Lumiere 及 Pixi 类自定义 Shader/RenderPass，最直接、可控 | 只是底层接口，不提供完整场景树、资源缓存、滤镜链和效果模块 | 作为 GPU 自定义渲染的基础层，在其上建设最小必要 RenderGraph |
+| AndroidX Palette | 从 Bitmap 提取 dominant、vibrant、muted 等代表色 | 可直接完成封面图片的基础取色，成熟且 Android 原生 | 只负责提取色样，不负责完整动态主题生成、组件配色关系和对比度保证 | 建议采用为图像取色入口 |
+| Material Color Utilities | Celebi 图像量化、HCT、Tonal Palette、动态色角色、色彩评分、对比度和色彩调和 | 将封面取出的颜色转换成有角色分工、有区分度且能控制明暗/对比度的整套色彩系统 | 不是图片解码/渲染引擎；需要与 Palette 或自身 quantizer 组合，并定义极悦界的组件角色 | 建议作为动态配色算法核心 |
+
+### 19.3 React Native Skia：二维后端首选候选
+
+项目：[react-native-skia](https://github.com/wcandillon/react-native-skia)；[官方文档](https://shopify.github.io/react-native-skia/)。
+
+它把 Skia 绘图能力接入 React Native，适合承担：
+- 文字、字形、路径和矢量装饰；
+- 图片、渐变、遮罩、混合和常见二维滤镜；
+- 部分可由 Skia Runtime Effect 表达的自定义效果；
+- 离屏绘制和缓存类二维场景。
+
+**版本兼容注意：** 当前项目此前审查记录为 React Native 0.76.5。Skia v2 文档给出的 RN 兼容条件是 RN >= 0.79、React >= 19；对于 RN <= 0.78 / React <= 18，文档要求使用 @shopify/react-native-skia 1.12.4 或更早版本。因此不得直接将最新版 Skia 升级进当前项目。若采用，应先确认项目实际 React 版本、Fabric/旧架构配置、Gradle/NDK 依赖，再锁定兼容版本。当前项目 New Architecture 此前记录为关闭，这也应纳入安装与原生集成核对。
+
+Skia 适合做二维后端，但不要把 Folia 原版 WebGL Shader 自动翻译成 Skia Runtime Effect 并假定视觉等价。两者的坐标、采样、纹理、混合、色彩空间和执行管线不同。只有逐项确认语义后才可迁移。
+
+### 19.4 Google Filament：三维场景候选
+
+项目：[google/filament](https://github.com/google/filament)；[官方文档](https://google.github.io/filament/)。
+
+Filament 提供 Android 原生库、Java/JNI API、Engine/Renderer/Scene/Camera/Material 等 3D 能力，并支持 Android OpenGL ES 3.0+、Vulkan 等后端。它是成熟的实时 3D 渲染引擎，值得作为 Diorama、Metaphor、Machi 的候选基础设施。
+
+适合评估的能力：
+- 三维场景、Mesh、相机、材质和灯光；
+- 纹理、深度、阴影和后处理；
+- Android Surface/SurfaceView/TextureView 接入；
+- glTF 资源加载（若 Folia 资产格式适用）。
+
+不能直接假设 Filament 能承接全部 Folia 渲染：
+- Filament 的材质/渲染管线以实时 3D/PBR 为核心，PixiJS 的 2D DisplayObject、滤镜栈、批处理与场景时间轴并不是同一套抽象。
+- Folia 自定义 GLSL 的 uniform、FBO、blend、采样和多 pass 行为，需要逐项映射；无法映射时仍需自建 GLES pass。
+- 对 Nebbia 这类强依赖自定义 WebGL2 管线的模式，直接把整个渲染过程交给 Filament 可能反而增加约束。
+
+建议：先将 Filament 定位为可替换的 3D Scene Backend，不要让 Visualizer Core 依赖 Filament 专有类型。若后续选用，效果模块通过极悦界自己的 Scene/Material/Camera 适配接口访问它。
+
+### 19.5 libGDX 与 Rajawali：为什么不直接作为全局引擎
+
+libGDX 和 Rajawali 都提供了成熟的 Android 图形能力，但它们的整体定位是游戏/3D 框架，不是专门面向 React Native 沉浸播放页的可嵌入歌词渲染层。
+
+主要风险：
+- 自带或假设拥有渲染循环、生命周期和资源管理，可能与 RN 原生组件、播放器页面生命周期重叠；
+- 其场景、材质、滤镜和动画抽象不一定与 Folia 的 Pixi/Three/WebGL 语义匹配；
+- 为了适配 Folia 仍需编写大量桥接和自定义 Shader，未必比建设精简 GLES 后端更省工作；
+- 引入完整框架会扩大包体、依赖、升级和调试范围。
+
+因此不建议仅因“已有 3D 引擎”就整体引入。若某个明确模块（例如 Mesh、数学、粒子或相机工具）可以独立复用，再评估其依赖和许可证。
+
+### 19.6 建议采用的组合，而不是单一引擎
+
+推荐架构组合：
+
+1. RN 页面与交互：保持现有 React Native 沉浸播放页。
+2. 二维绘制：优先评估与当前 RN 版本兼容的 React Native Skia；对不适合 Skia 的效果继续使用现有 Android Canvas/原生绘制。
+3. 自定义 GPU：Android 原生 EGL/GLES 作为 Folia Shader、纹理、多 RenderPass 和 Pixi 类效果的可控基础。
+4. 三维场景：Filament 作为可选 3D 后端候选；若 Folia 自定义效果与 Filament 管线不匹配，则在共享 GLES 能力上实现所需最小 3D 场景层。
+5. 共享核心：极悦界自建 MediaClock、LyricTimeline、AssetManager、RenderGraph 抽象、效果生命周期和音频特征快照。
+6. 效果适配：每种 Folia 模式保留自己的默认构图、时间轴、动画算法和资产，通过适配器接入后端。
+
+不建议一开始同时引入 Skia、Filament、libGDX、Rajawali 四套完整框架。先按已移植效果和未完成模式的真实依赖，选择最少的基础设施。特别是 Skia 与 GLES/Filament 多 Surface 的透明合成和纹理互通，应尽可能减少跨引擎拷贝。
+
+### 19.7 许可、版本和集成审查
+
+第三方项目正式进入依赖前，必须核对：
+- 当前主分支/稳定发行版、最近维护情况和安全公告；
+- LICENSE、NOTICE、传递依赖许可证及资产许可证；
+- Android minSdk、AGP、Gradle、Kotlin、NDK、CMake 和 ABI 支持；
+- React Native 版本、Fabric/New Architecture 兼容性；
+- 是否能在独立 Native View 中嵌入、暂停、恢复和释放；
+- 是否能接管或共享 Surface，是否需要跨 GPU API 纹理复制；
+- 目标设备 GLES/Vulkan 能力、驱动差异、包体和内存开销。
+
+本次调研是候选能力与适配边界分析，不代表已经将上述任何新库添加到极悦界。正式引入前应先审查项目现有依赖，避免重复引擎和版本冲突。
+
+### 19.8 参考资料
+
+- [React Native Skia GitHub](https://github.com/wcandillon/react-native-skia)
+- [React Native Skia v2 安装与版本兼容说明](https://wcandillon.github.io/react-native-skia/v2/docs/getting-started/installation/)
+- [Google Filament GitHub](https://github.com/google/filament)
+- [Filament Android / 渲染 API 文档](https://google.github.io/filament/)
+- [libGDX OpenGL ES 支持说明](https://libgdx.com/wiki/graphics/opengl-es-support)
+- [Rajawali Android OpenGL ES Engine](https://github.com/Rajawali/Rajawali)
+- [Android OpenGL ES 环境与 GLSurfaceView](https://developer.android.com/develop/ui/views/graphics/opengl/environment)
+- [Android OpenGL ES 版本与设备能力说明](https://developer.android.com/develop/ui/views/graphics/opengl/about-opengl)
+
+## 20. 歌曲自动取色与动态配色基础设施
+
+### 20.1 是否有必要
+
+**有必要，而且建议作为沉浸播放页的共享基础设施建设。**
+
+用户希望不同歌曲进入沉浸播放页时，界面能根据歌曲封面自动形成协调的色彩氛围；同时歌词、进度、按钮、装饰图形、动态高亮等组件之间必须有足够区分，不能全部落在相近颜色上，导致层次不清或看不清。
+
+仅仅从封面提取一个 dominant color 并将其应用到所有组件，是错误的做法。这样很容易产生：
+- 所有组件色相接近，视觉层级消失；
+- 高亮歌词与普通歌词、进度轨道和背景融在一起；
+- 明亮封面生成过亮背景，浅色文字失去对比；
+- 暗色封面产生一整套低明度颜色，组件互相吞没；
+- 不同歌曲虽然换了颜色，但最终界面结构和可读性没有改善。
+
+因此需要完整的 Artwork Color Extraction + Dynamic Color Scheme 流程：从封面提取多个有代表性的色样，再生成有角色分工、有明度层级、有色相差异和对比度约束的组件配色。
+
+### 20.2 可直接复用的开源基础
+
+**AndroidX Palette**：官方 Android Jetpack 图片取色库，可从 Bitmap 提取 dominant、vibrant、dark/light vibrant、muted、dark/light muted 等 swatch。生成应放在后台线程。它适合做基础图像色样提取，但本身不负责整套 UI 色彩系统。
+
+- 项目/API：[AndroidX Palette API](https://developer.android.com/reference/androidx/palette/graphics/Palette)
+- 版本：[AndroidX Palette Release Notes](https://developer.android.com/jetpack/androidx/releases/palette)
+
+**Material Color Utilities（MCU）**：Google Material You 使用的色彩算法库，提供 HCT 色彩空间、Tonal Palette、图像颜色量化（Celebi/Wu/WSMeans）、颜色评分、动态色角色、色彩调和和对比度计算。它适合把提取到的源色转换成有规则的完整色彩系统。
+
+- 项目：[material-foundation/material-color-utilities](https://github.com/material-foundation/material-color-utilities)
+- 动态色彩方案说明：[Dynamic Color Scheme](https://github.com/material-foundation/material-color-utilities/blob/main/concepts/dynamic_color_scheme.md)
+- 色彩方案生成说明：[Creating a Color Scheme](https://github.com/material-foundation/material-color-utilities/blob/main/dev_guide/creating_color_scheme.md)
+
+可选择两种组合方式：
+- AndroidX Palette 负责从封面 Bitmap 提取 swatch，MCU 负责选取 seed 并生成角色色；
+- 或评估 MCU 自带 quantizer，从图片直接量化和评分，减少重复图像分析。
+
+不要同时对同一张封面无意义地运行两套完整量化算法。优先选择一种图像取色入口，再由 MCU 负责色彩角色与对比度。
+
+### 20.3 建议的动态配色流水线
+
+    Current Track
+       ├─ Artwork Bitmap / Cover URI
+       ├─ Track ID + Artwork Version
+       └─ Playback / Transition State
+              ↓
+    Artwork Color Extractor (background worker)
+       ├─ Decode / downsample
+       ├─ Palette swatches or MCU quantizer
+       ├─ Remove transparent / near-gray / low-population noise
+       └─ Score representative colors
+              ↓
+    Seed Selection
+       ├─ Dominant / vibrant candidates
+       ├─ Chroma / population / suitability score
+       └─ Fallback seed when artwork is absent or unusable
+              ↓
+    Material Color Utilities (HCT)
+       ├─ Primary tonal palette
+       ├─ Secondary tonal palette
+       ├─ Tertiary tonal palette
+       ├─ Neutral / neutral-variant palette
+       └─ Contrast-aware semantic roles
+              ↓
+    Jiyuejie Artwork Theme
+       ├─ Background / Surface
+       ├─ Main lyric / Secondary lyric
+       ├─ Active word / Progress / Accent
+       ├─ Controls / Icons / Decorative graphics
+       └─ Per-Visualizer color mapping
+              ↓
+    RN UI + Native Renderer
+
+### 20.4 颜色角色不能只靠一组相近色
+
+建议建立语义色角色，而不是让各组件自行从封面取色：
+
+| 角色 | 用途 | 设计要求 |
+|---|---|---|
+| Background | 沉浸页底色/背景基底 | 优先稳定、低干扰；不直接使用封面最亮颜色铺满背景 |
+| Surface | 控件底板、浮层、信息区域 | 与 Background 有明确明度层次 |
+| Primary | 主要歌词、核心信息或主控件 | 保持高可读性 |
+| Secondary | 次级歌词、辅助信息 | 与 Primary 有可辨认的色相或明度差异 |
+| Tertiary | 装饰图形、次要视觉组件 | 提供第三个独立色彩方向，不应只是 Primary 的微小偏色 |
+| Active / Highlight | 当前逐字/逐词高亮 | 在背景和普通歌词上都足够醒目 |
+| Progress | 进度、播放位置、时间指示 | 与普通歌词及轨道底色区分 |
+| Muted / Track | 未激活轨道、弱化图形 | 降低视觉权重但仍保留必要辨识度 |
+| On-colors | 各角色背景上的文字/图标 | 依据实际背景计算前景色，不能固定假设白色总是可读 |
+
+角色分配应考虑 Folia 各模式原有构图。例如 Hanabi、Sonnet、Tempera 的画面本身可能有艺术指导色彩，不能把所有元素强制替换成通用 UI 颜色。动态配色系统应提供可供效果模块使用的语义色角色，同时允许模式在保留原版关键色彩关系的前提下映射这些角色。
+
+### 20.5 组件间的区分度与可读性约束
+
+不能只保证每个颜色与背景有对比，还必须保证相邻组件之间有视觉区分。
+
+建议同时使用以下约束：
+
+1. **文字对背景的对比度：** 普通文字尽量达到至少 4.5:1；大字号文字至少 3:1，作为 WCAG 对比度基线。
+2. **重要非文本组件：** 图标、进度指示、关键控件等与相邻颜色应有足够对比；可参考 WCAG 非文本对比度 3:1 的要求。
+3. **组件间色彩差异：** 对 Primary、Secondary、Tertiary、Active 等角色，除明度差异外，还应考虑 HCT Hue/Chroma 和感知色差；不能只用肉眼难以察觉的微小色相偏移。
+4. **明度层级：** 背景、表面、正文、强调和装饰必须有明确的 tone 分层。
+5. **色觉差异：** 不允许仅凭红/绿等色相区别传递唯一状态；当前播放、选中和进度状态还应有位置、形状、亮度、描边或动画等辅助线索。
+6. **动态背景：** 当歌词或控件叠加在变化的图片/粒子/光效上时，应使用局部遮罩、描边、阴影、暗化层或稳定底板，确保前景可读。
+
+HCT 能帮助控制色相、彩度和明度，但不应凭固定的 Hue 差值就宣称组件一定可辨。建议在生成主题时计算对比度，并使用感知色差/相邻角色检查作为第二道约束；若无法同时满足色彩表现和对比度，优先保证文字可读性。
+
+### 20.6 歌曲切换时的配色过渡
+
+- 使用 Track ID + Artwork Version 作为缓存键，避免同一封面重复量化。
+- 图片解码和取色在后台线程完成，不能阻塞播放线程、UI 线程或 GL 线程。
+- 每次切歌使用 generation/token 标识；旧歌曲的异步取色结果不得覆盖新歌曲主题。
+- 新主题生成后按合理时长平滑过渡，不应每帧重新取色或产生明显闪烁。
+- 过渡时同步处理背景、歌词、进度、图标和装饰角色，避免短时间内出现新旧配色混搭。
+- 缺失封面、纯黑/纯白封面、低彩度封面、透明图片、网络图片尚未加载等情况，应回退到稳定默认主题。
+- 允许在同一歌曲播放期间保持主题稳定；不要因动态背景帧变化而不断重新抽色。
+
+### 20.7 与 Folia 原版默认颜色的关系
+
+Folia 某些模式可能具有明确的原版配色、场景色彩和材质色彩。移植时应区分：
+- **全局 UI 语义色：** 可以由歌曲封面动态生成，供沉浸播放页控件和通用歌词角色使用。
+- **模式艺术指导色：** 如果颜色是 Folia 原版构图/场景的重要组成部分，应优先保留其关系；只在原版明确支持动态颜色或不会破坏视觉设计时进行主题映射。
+- **图像/纹理原始颜色：** 不得为了统一主题而随意染色或改变原版资源。
+
+动态主题负责让整个沉浸播放页与歌曲产生色彩联系，不是把 Folia 每个原版图案都强制染成封面主色。
+
+### 20.8 建议实施范围
+
+第一阶段建设轻量公共能力：
+- 复用 AndroidX Palette 或 MCU quantizer；
+- 复用 MCU 的 HCT、Tonal Palette、Dynamic Color 和 contrast 能力；
+- 建立主题角色模型与缓存；
+- 覆盖沉浸播放页背景、通用歌词、当前高亮、进度、控件和图标；
+- 处理切歌主题过渡、异步竞态和无封面回退。
+
+第二阶段再将语义色角色接入 Folia 各模式；每个模式按其原版默认视觉规则决定哪些角色可以参与动态主题，哪些颜色必须保留。
+
+不需要建设颜色编辑器、色盘选择器或大量用户自定义选项。目标是自动、稳定、协调且组件之间容易区分。
+
+### 20.9 参考资料
+
+- [AndroidX Palette：从图片提取代表色](https://developer.android.com/develop/ui/views/graphics/palette-colors)
+- [AndroidX Palette API](https://developer.android.com/reference/androidx/palette/graphics/Palette)
+- [Material Color Utilities](https://github.com/material-foundation/material-color-utilities)
+- [Material 动态配色与 HCT 说明](https://github.com/material-foundation/material-color-utilities/blob/main/concepts/dynamic_color_scheme.md)
+- [WCAG 2.2 对比度最低要求](https://www.w3.org/TR/WCAG22/#contrast-minimum)
+- [WCAG 2.2 使用颜色要求](https://www.w3.org/TR/WCAG22/#use-of-color)
 
