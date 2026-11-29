@@ -1,8 +1,8 @@
 # 极悦界 Folia 原版歌词动画原生 1:1 复刻技术方案
 
-> **版本：1.4**  
+> **版本：1.5**  
 > **日期：2026-11-30**  
-> **本次修订：补充成熟开源渲染基础设施调研、选型建议，以及基于歌曲封面的自动取色与高区分度动态配色系统。**
+> **本次修订：结合极悦界 main 分支实际依赖配置，补充 Skia 与封面取色现有依赖核实、React Native 版本兼容边界及后续集成审查要求。**
 
 ## 1. 文档定位与事实边界
 
@@ -796,3 +796,57 @@ Folia 某些模式可能具有明确的原版配色、场景色彩和材质色�
 - [WCAG 2.2 对比度最低要求](https://www.w3.org/TR/WCAG22/#contrast-minimum)
 - [WCAG 2.2 使用颜色要求](https://www.w3.org/TR/WCAG22/#use-of-color)
 
+
+
+### 19.9 极悦界现有依赖核实：优先复用，不重复引入
+
+本节依据对 `xunwulove/JiyueJie` 仓库 `main` 分支的实际文件读取结果补充。核查范围包括 `package.json` 与 `android/gradle.properties`；这是依赖声明和 Android 架构配置层面的事实，不等于已经证明相关库在业务页面或原生渲染代码中实际运行。
+
+**已确认的项目配置：**
+
+| 项目 | 仓库中确认的声明/配置 | 对本方案的影响 |
+|---|---|---|
+| React Native | 0.76.5 | Skia 版本必须与当前 RN 版本匹配 |
+| React | 18.3.1 | 当前不能直接套用要求 React 19 的 Skia 新主版本 |
+| React Native Skia | `@shopify/react-native-skia: ^1.5.0` | Skia 已在 package.json 中声明，应先核实锁文件解析版本和实际使用点，不应先重复添加 |
+| 封面取色 | `react-native-image-colors: ^2.4.0` | 项目已有封面取色封装；Android 侧基于 AndroidX Palette 的能力可优先复用 |
+| New Architecture | `newArchEnabled=false` | 原生集成和 Skia 兼容性评估必须按当前关闭状态进行，不得假定项目已启用 Fabric |
+| Hermes | `hermesEnabled=true` | JS 引擎配置已确认；不改变原生 GL 线程与媒体时钟的职责边界 |
+
+**Skia 版本边界：**
+
+当前项目是 RN 0.76.5 + React 18.3.1。React Native Skia v2 的安装文档要求 RN >= 0.79 且 React >= 19；对于 RN <= 0.78 / React <= 18 的项目，官方兼容说明指向 Skia 1.12.4 或更早版本。因此：
+
+- 不得将 Skia v2 直接升级到当前项目。
+- 当前声明范围是 `^1.5.0`，但仅凭 package.json 不能确定实际安装版本；必须进一步读取 yarn.lock/package-lock.json 或实际依赖解析结果。
+- 不应为了使用 Skia v2 而顺带升级 RN、React 或启用 New Architecture；这属于独立升级决策，不能混入 Folia 渲染移植。
+- 在确认锁定版本、Android 原生构建配置和实际使用点前，Skia 的状态应记为“项目已声明依赖，实际业务使用与运行链路待核实”，不能写成“已完成 Skia 渲染集成”。
+
+**封面取色现状与 MCU 的关系：**
+
+- `react-native-image-colors` 已在项目依赖声明中，且其 Android 实现使用 AndroidX Palette 提取图片颜色。应优先审查并复用现有封面解码、取色和结果回传逻辑，避免再引入第二套重复的 Palette 包装库。
+- 现有 Palette 能力主要解决“从封面提取代表色”，不等于已经具备完整的语义色角色、HCT 色调体系、组件间区分度和对比度约束。
+- Material Color Utilities（MCU）仍可作为后续补充评估对象，用于 HCT、Tonal Palette、动态角色映射、颜色评分和对比度计算；是否新增依赖，应先确认项目中是否已有等价实现，再决定。
+- 当前仅确认依赖声明，尚未核实取色调用位置、封面 Bitmap 来源、缓存键、线程执行位置、切歌竞态处理和沉浸播放页主题消费链路。
+
+**尚未由本次配置核查确认的事项：**
+
+1. `yarn.lock` 或其他锁文件中 Skia 与 image-colors 的精确解析版本及传递依赖版本；
+2. Skia 是否已被沉浸播放页或其他业务组件实际 import、创建 Canvas 并绘制；
+3. image-colors 是否已在真实播放链路调用，以及 Android/iOS 返回结果是否统一；
+4. Android app/build.gradle 中是否已有 GLES/EGL、Filament 或其他渲染相关原生依赖；
+5. Android 源码中是否已有 GLSurfaceView、EGL、SurfaceTexture、OpenGL shader 或自定义 RenderThread；
+6. 当前项目是否已有 MCU 或其他动态色彩角色算法。
+
+此前 GitHub 代码搜索没有返回相关命中，不能据此推断这些实现不存在。后续应通过读取锁文件、源码 import/调用点、Gradle 依赖和 Android 原生目录进行定点核实。
+
+**对实施顺序的修正：**
+
+1. 先盘点当前 Skia 和 image-colors 的实际使用点及锁定版本；
+2. 对已存在且可用的能力直接复用，不重复引入同类依赖；
+3. 对 Skia 当前版本做 RN 0.76.5 / React 18.3.1 / New Architecture 关闭状态下的构建兼容核对；
+4. 单独审查原生 GLES/EGL 是否已存在，缺口再补齐；
+5. MCU 只在确认现有取色链路缺少语义色生成、HCT 和对比度能力后再评估新增；
+6. Filament 仍然只作为特定 3D 模式的候选，不因 package.json 中存在 Skia 就默认需要引入 Filament，也不应同时引入多个完整渲染框架。
+
+本节结论：**极悦界并非从零开始准备二维绘制和封面取色依赖。Skia 与 image-colors 已经出现在项目依赖声明中；下一步的价值在于核实并利用现有能力，而不是重复安装。** 但在完成锁文件和源码调用点核查前，不得把“依赖已声明”夸大为“基础设施已集成完成”。
