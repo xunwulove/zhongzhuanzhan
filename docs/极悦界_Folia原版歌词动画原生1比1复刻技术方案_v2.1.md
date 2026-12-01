@@ -12,7 +12,7 @@
 **当前已确定的关键决策：**
 
 - Folia 只作为沉浸播放页的一套全局样式，不建设复杂自定义编辑器或参数面板。
-- 正式技术路线为 Android 原生渲染；WebView 路线已废弃。原 WebView PoC 仅保留为研究记录，不合并主干，也不继续修复。
+- 正式技术路线为 Android 原生渲染；WebView 路线已废弃。原 WebView PoC 仅保留为研究记录，不合并主干，也不继续修复。Folia 动态画面的默认最终输出由一个 Native Visualizer Host 和统一 GLES 合成链负责；Skia/Android Canvas 是按需使用的二维资产生产或离屏绘制工具，不默认建立第二套独立动态 Surface。
 - 目标是尽可能复用 Folia 原版资产、算法、轨迹、参数和时间行为，不接受只做“外观相似”的重画。
 - 18 种内建模式均纳入长期移植范围，但应先盘点极悦界已有成果；难度表不是剩余工作量表。
 - 共享渲染基础设施应服务各模式，而不是把 18 种效果统一成一种视觉模板。
@@ -318,6 +318,28 @@ Cadenza、Cappella、Claddagh、Classic、Diorama、Nebbia、Fume、Hanabi、Lum
 
 **验收原则：** 以 Folia 原版默认形态为基准，做必要的整体视觉与行为对照，并验证统一宿主的稳定性、帧时间、CPU/GPU、内存和 Surface 生命周期。无需把每个内部图层或每项优化拆成独立 A/B、消融实验或开发前置门槛；只有整体结果不达标、出现具体视觉回归/性能问题，或某项效果存在明确技术阻断时，才追加针对性诊断。
 
+### 渲染拓扑收敛：一个动态输出、统一 GLES 最终合成
+
+本方案中的“单一动态 Surface”是默认产品与工程目标，不代表内部只有一个绘制步骤。为避免 Skia、GLES、Filament 各自形成独立动态输出链，明确以下约束：
+
+1. **Folia 动态画面的默认最终输出后端为统一 GLES Renderer。** Native Visualizer Host 管理一个主要动态 Surface、一个明确归属的 EGL 生命周期和统一 GL 绘制线程；所有动态图层最终进入同一合成链。
+2. Folia 原版需要的 Shader、Mesh、粒子、反馈纹理、FBO、后处理和最终合成直接由统一 GLES RenderGraph 承担。逻辑图层和 RenderPass 可以很多，但不得因此创建多个 Android 动态 Surface。
+3. **Skia 不默认作为与 GLES 并列的独立动态 Surface 后端。** 优先将其用于文字测量/字形栅格化、路径和图形资产生成、离屏绘制、缓存或纹理生产；需要参与最终动态画面的结果，应通过可验证的纹理/位图上传或受支持的 GPU 共享路径进入统一 GLES 合成。
+4. 不得假设 Skia 与自建 EGL/GLES Renderer 自动共享 GPU Context、纹理或同步状态。任何 GPU 纹理互操作必须明确 Context 共享条件、纹理格式/所有权、同步栅栏、资源释放和设备兼容性；若做不到，采用受控离屏栅格化/上传，或由 GLES 原生实现对应绘制能力。
+5. 不强制所有动态文字都采用 CPU 光栅化。根据 Folia 原版字体、字形塑形、emoji、字距、逐字高亮和动画语义，选择 Skia 离屏、Glyph Atlas、原生 GLES 字形渲染或其他等价路径；不得因减少 Surface 而损害文字正确性。
+6. SurfaceView 与 TextureView 不是可无条件互换的实现细节。必须结合 RN 控件叠加、Z-order、圆角/裁剪、透明度、页面转场、缩放、旋转和系统合成行为评估；选择一个主方案并验证其生命周期与页面集成。TextureView 可作为合成需求明确时的备选，不意味着应额外增加第二个动态 Surface。
+7. 额外动态 Surface 仅在有明确平台限制且端到端验证证明必要时允许；必须记录新增 Surface 的用途、刷新率、同步机制、合成开销、生命周期和相对单 Surface 方案的收益。
+
+**推荐数据流：** RN 播放页与播放器状态 → Native Visualizer Host / Folia Runtime → 统一 GLES RenderGraph（必要时消费 Skia/Canvas 生成的离屏资产）→ 一个主要动态 Surface。静态封面、低频 UI 控件等可留在 RN/View 层，但不应把连续动画拆散到多个独立 Surface。
+
+### 统一渲染基础设施的边界
+
+- RenderGraph 先实现 Folia 实际需要的 Pass 依赖、RenderTarget、纹理读写、Blend/Mask/Filter、Feedback/Ping-Pong 和最终合成，不预先建设通用游戏引擎级自动调度器、复杂图优化器或未被源码证明需要的 GPU Compute。
+- Texture Pool、Shader 编译/预热缓存、资源上传队列和 Context 恢复属于优先基础能力；MRT、浮点渲染目标、Compute 等按真实模式依赖和设备能力启用。
+- 统一 Particle Infrastructure 只统一 Buffer、纹理图集、Instancing、批量提交、资源池和通用生命周期等底层能力。每种 Folia 模式继续保留自己的粒子生成规则、随机分布、运动/积分算法、生命周期语义和视觉参数；不得用一个通用模拟算法替换原版粒子系统。
+- 3D 能力先在共享 GLES 后端内实现 Folia 实际需要的最小 Scene/Node/Camera/Mesh/Material/Light 能力。Filament 仅作为特定 3D 模式的专项候选，不是当前必建后端；只有源码审计证明其能力可显著降低实现成本，且能解决与统一输出链的集成、纹理共享和生命周期问题，才单独立项。
+- 以上约束是目标架构，不代表相关模块已经存在或通过实机验证。实现状态必须以极悦界源码、构建和设备测试为准。
+
 ### 架构决策：沿用统一 Folia Runtime，ProjectM 作为 GLES 技术参考
 
 **最终决策：继续采用本方案既定的“统一动态 Canvas/Surface + 统一 Folia Runtime + 多渲染后端 + 18 种独立效果模块”架构，不将 ProjectM 整体替换为 Folia 的执行引擎，也不因 ProjectM 的发现而另起一套平行渲染架构。**
@@ -438,7 +460,9 @@ ImmersivePlaybackPage (React Native)
 - 所有效果都从统一 MediaClock 读取当前媒体时间，不允许每个效果自行累计 delta time 作为歌词同步的唯一依据。
 - 动画模块应尽可能采用“给定 mediaTime → 计算当前状态”的确定性模型，以便 seek、暂停恢复、后台恢复和切歌后直接定位正确画面。
 - 对有惯性/物理模拟的局部效果，可以保留内部状态，但必须提供 seek/reset/rebuild 机制，并能从媒体时间重建状态。
-- 帧率变化只影响采样和绘制频率，不应改变动画播放速度和歌词时间位置。
+- 对可由媒体时间直接求值的动画，帧率变化只影响采样和绘制频率，不应改变动画播放速度和歌词时间位置。
+- 对依赖上一帧状态的反馈、递归或物理模拟效果，必须明确其原版更新语义。优先采用时间相关衰减/固定时间步进，并提供 seek/reset/rebuild；若原版算法本身具有帧率依赖，先保留并记录该行为，不得为了帧率无关而擅自改写视觉公式。
+- Choreographer 回调线程与 EGL/GL 绘制线程必须明确区分。帧回调负责提供帧时间/调度信号，通过线程安全的帧请求或消息机制通知 GL 线程；不得假设 Choreographer 回调天然运行在 GL 线程，也不得在 UI 帧回调中执行重型 GPU 绘制。
 
 ### 线程与数据传递
 
@@ -502,18 +526,21 @@ interface FoliaVisualizer {
 ### GL 与二维层合成
 
 - 优先评估能否在同一 EGL/GLES 渲染链中完成某个效果所需的二维文字与 GPU 图层，以减少独立 Surface 合成带来的同步和透明度问题。
-- 如果二维层采用 Android Canvas 或 Skia 独立 Surface，必须处理透明格式、Z-order、裁剪、缩放、旋转、刷新同步和 Surface 生命周期。
-- 不应默认认为两个透明 Surface 可以无成本、无误差叠加；先对代表性效果验证合成路径，再决定共用方式。
+- 二维内容优先在统一 GLES Surface 内通过纹理/RenderPass 合成。Skia 或 Android Canvas 如用于离屏栅格化，应明确像素格式、预乘 Alpha、色彩空间、DPR、字体度量、缓存失效和纹理上传策略。
+- 不默认创建 Skia 独立动态 Surface。若某个效果确实需要独立 Surface，必须先验证透明格式、Z-order、父级裁剪、圆角、缩放、旋转、刷新同步、RN 页面转场和 Surface 生命周期，并与单 Surface 方案比较整体收益。
+- SurfaceView/TextureView 的选择必须基于真实播放页叠层需求和目标设备测试，不能只根据单项渲染性能决定。
 - 对原版本身使用多 RenderTarget/后处理的效果，优先在 GLES RenderGraph 内部完成，不要拆成多个 Android View。
 
 ### 建设顺序
 
-1. 先建立统一 MediaClock、歌词时间轴、资源管理和原生渲染宿主。
-2. 建立 GLESDevice、Shader/Texture/Buffer/FBO/RenderPass 基础能力。
-3. 建立 2D Backend，并接入现有已经移植的二维效果，优先复用现有实现。
-4. 按实际需求补足 Scene3D，不提前建设 Folia 未使用的通用引擎功能。
-5. 将 PixiJS 类模式需要的场景树、纹理池、批处理和滤镜能力逐步加入共享 GLES 后端。
-6. 以各模式真实依赖驱动基础设施演进；避免先造庞大引擎，再寻找使用场景。
+1. 盘点现有移植成果、Skia/Canvas 使用点、Android Surface/EGL/GLES 代码和播放器数据链；复用已有且有证据的实现，不重复建设。
+2. 建立最小 Native Visualizer Host 闭环：一个主要动态 Surface、明确的 EGL/GL 线程所有权、帧请求机制、基础 Shader/Texture/Buffer 和资源销毁/重建。
+3. 尽早选择一个源码依赖复杂、能覆盖真实渲染难点的 Folia 代表效果，完成端到端迁移 PoC；至少覆盖其实际使用的图层、纹理、Pass、反馈/粒子或 3D 能力，而不是只用三角形或简单 Shader 证明 GLES 可用。
+4. 根据该代表效果和其他已审计模式的真实依赖，补齐最小必要 RenderGraph、FBO/RenderTarget、Texture Pool、Shader Cache、Blend/Mask/Filter、反馈和批处理能力。
+5. 验证二维文字/装饰资产如何进入统一 GLES 最终合成链；Skia 优先作为离屏/资产生产能力评估，不预设第二个动态 Surface。
+6. 接入统一 MediaClock、歌词时间轴和播放器状态；按真实 PCM 接入条件建设音频分析，不阻塞音频输出线程。
+7. 按 Folia 实际需求补足最小 3D 能力；Filament 只有通过专项集成评估后才可引入。
+8. 以各模式真实依赖驱动后续基础设施演进，避免先造庞大通用引擎再寻找使用场景。
 
 ### 基础设施设计的关键约束
 
@@ -594,13 +621,13 @@ libGDX 和 Rajawali 都提供了成熟的 Android 图形能力，但它们的整
 推荐架构组合：
 
 1. RN 页面与交互：保持现有 React Native 沉浸播放页。
-2. 二维绘制：优先评估与当前 RN 版本兼容的 React Native Skia；对不适合 Skia 的效果继续使用现有 Android Canvas/原生绘制。
-3. 自定义 GPU：Android 原生 EGL/GLES 作为 Folia Shader、纹理、多 RenderPass 和 Pixi 类效果的可控基础。
-4. 三维场景：Filament 作为可选 3D 后端候选；若 Folia 自定义效果与 Filament 管线不匹配，则在共享 GLES 能力上实现所需最小 3D 场景层。
+2. 二维绘制：优先复用当前项目中已声明且版本兼容的 Skia/Android Canvas 能力，主要用于离屏绘制、字形/路径/图形资产生产与缓存；不默认让 Skia 建立独立动态 Surface，也不假设它与自建 GLES 自动共享 Context/纹理。
+3. 自定义 GPU：Android 原生 EGL/GLES 是 Folia 动态效果的核心 GPU 后端和最终合成链，负责 Shader、纹理、多 RenderPass、反馈、批处理及 Pixi 类效果。
+4. 三维场景：先在共享 GLES 后端实现 Folia 实际使用的最小 3D 能力。Filament 降为专项候选，只有在具体模式的源码依赖、视觉能力、统一输出集成和维护成本评估均支持时才引入；不把它预先定义为并列必建后端。
 5. 共享核心：极悦界自建 MediaClock、LyricTimeline、AssetManager、RenderGraph 抽象、效果生命周期和音频特征快照。
-6. 效果适配：每种 Folia 模式保留自己的默认构图、时间轴、动画算法和资产，通过适配器接入后端。
+6. 效果适配：每种 Folia 模式保留自己的默认构图、时间轴、动画算法和资产，通过适配器接入统一 Runtime/GLES 最终合成链；Skia 等工具只通过明确的离屏资产或受验证的 GPU 互操作接口参与。
 
-不建议一开始同时引入 Skia、Filament、libGDX、Rajawali 四套完整框架。先按已移植效果和未完成模式的真实依赖，选择最少的基础设施。特别是 Skia 与 GLES/Filament 多 Surface 的透明合成和纹理互通，应尽可能减少跨引擎拷贝。
+不建议一开始同时引入 Skia、Filament、libGDX、Rajawali 等多个完整框架。Skia 当前项目依赖声明不等于其已具备与自建 GLES 的零拷贝互操作能力；必须分别核查锁定版本、实际调用点、Surface 类型、Context/纹理共享和同步成本。Filament 不进入当前必建清单。第三方引擎只有在具体模式存在明确收益、且不会破坏单一动态输出和统一生命周期时才可引入。
 
 ### 许可、版本和集成审查
 
@@ -825,13 +852,13 @@ Folia 某些模式可能具有明确的原版配色、场景色彩和材质色�
 
 | 阶段 | 工作内容 | 阶段出口条件 |
 |---|---|---|
-| 0：现状盘点与差距梳理 | 盘点极悦界已移植、部分移植、未移植的效果；只对准备改动的模式追踪 Folia 对应依赖和资产 | 形成真实进度表、共性基础设施缺口和待用户决策项；不重复审计已有充分记录的部分 |
-| 1：原生渲染底座 | 搭建 EGL/GLES 原生组件、线程模型、资源加载、时间接口、Surface 生命周期和调试采集 | 最小 shader/texture/mesh 稳定显示，生命周期与旋转/前后台测试通过 |
-| 2：共性基础能力与代表效果 | 优先补齐多个模式共享的歌词时间轴、字体测量、资源管理、渲染调度和媒体时钟；选择尚未完成且能覆盖共性能力的代表模式 | 共性能力可被多个模式复用，已有实现不因重复搭建而被推翻 |
-| 3：歌词与媒体时钟 | 接通逐字歌词、播放器媒体时钟、seek/pause/buffer/切歌状态 | 逐字高亮与原版时间行为一致，状态切换无漂移和旧数据串入 |
-| 4：音频分析与 Skia | 审查并接入 PCM/FFT；按原版职责接入二维歌词/装饰层；完成 GL/Skia 合成 PoC | 音频响应与二维层通过固定样本和多设备验证 |
-| 5：扩展其他效果 | 逐个移植 Folia 其他 Visualizer；每种效果独立登记资源与验收证据 | 效果逐项验收，不以单一效果通过代替整体完成 |
-| 6：设备兼容与发布 | 覆盖目标 Android 版本、GPU、屏幕尺寸、性能和长时间播放 | 设备矩阵、已知限制、性能数据、回归测试和发布检查完成 |
+| 0：现状与源码差距盘点 | 盘点 18 种模式和现有移植成果；核查现有 Skia/Canvas、Surface/EGL/GLES、播放器/PCM 链路 | 形成有代码证据的现状表、风险和待用户决策项；不重复已有充分审计 |
+| 1：最小 Native Host 闭环 | 一个主要动态 Surface、EGL/GL 线程所有权、帧请求、基础 Shader/Texture/Buffer、Surface/context 生命周期 | 页面叠层、前后台、旋转、销毁/重建等关键生命周期通过；确认 SurfaceView/TextureView 方案 |
+| 2：复杂代表效果端到端 PoC | 选取源码依赖复杂且能覆盖实际渲染难点的 Folia 模式，贯通资源、场景、Pass、反馈/粒子或 3D（按该模式真实需求） | 证明统一 Host/Runtime/GLES 合成链可承载真实复杂效果；不能仅以简单 Shader Demo 作为出口 |
+| 3：按证据补齐共享基础设施 | 根据代表效果和已审计模式补齐 RenderGraph、FBO、Texture Pool、Shader Cache、Blend/Mask/Filter、批处理等 | 基础设施均有真实 Folia 使用方，不提前建设未使用的通用引擎功能 |
+| 4：二维资产与统一合成 | 验证 Skia/Android Canvas 离屏绘制、字形/字体、纹理上传或 GPU 互操作；动态画面最终进入统一 GLES 合成 | 文字、透明度、字体度量和合成正确；不默认增加第二动态 Surface |
+| 5：媒体时钟与音频链路 | 接入播放器媒体时钟、歌词时间轴、状态切换；核实 PCM 数据实际路径后再接入 FFT | seek/pause/buffer/倍速/切歌正确；音频分析不阻塞音频输出线程，延迟可测量 |
+| 6：逐模式迁移与设备验收 | 按真实依赖迁移其余模式；进行风险驱动的 GPU/设备、性能、内存和长时间播放检查 | 模式状态、已知差异、设备边界、性能证据和发布检查完成 |
 
 | 风险 | 影响 | 控制措施 |
 
@@ -885,6 +912,15 @@ Folia 某些模式可能具有明确的原版配色、场景色彩和材质色�
 | 修改 GLES 核心、RenderGraph、Surface 合成或资源生命周期 | 检查受影响的渲染后端和典型模式 |
 | 新增一个尚未移植的模式 | 做该模式必要的功能、默认表现和关键时序检查 |
 | 出现崩溃、黑屏、明显偏色、错位、掉帧或切歌残影 | 针对问题复现和修复验证 |
+
+涉及本次架构路线的专项验证要求：
+
+- **单 Surface 与页面合成：** 验证 RN 控件叠加、Z-order、裁剪/圆角、透明度、页面转场、缩放/旋转、前后台和 Surface 重建；按实际方案比较 SurfaceView/TextureView，不以空白页面测试代替真实播放页。
+- **Skia/GLES 边界：** 验证 Skia 输出进入 GLES 的像素格式、预乘 Alpha、色彩空间、DPR、纹理方向、同步、资源所有权和释放；若采用 GPU 互操作，验证 Context 共享与同步栅栏；若采用离屏上传，测量上传频率、拷贝和内存成本。
+- **复杂效果闭环：** 至少选一个真实复杂 Folia 模式，验证完整图层、Pass 顺序、FBO 读写依赖、Feedback/Ping-Pong、Blend/Mask/Filter、粒子或 3D 能力（仅验证该模式实际使用的部分）。
+- **反馈动画时间：** 比较固定媒体时间、不同帧率和 seek 后重建结果；区分原版固有帧率依赖与迁移引入的偏差，不擅自改变原版行为。
+- **GL 线程与生命周期：** 验证所有 GL 调用在有效 Context 所属线程执行，覆盖 Surface 创建/销毁、Context 丢失、后台恢复、模式切换、资源预热和释放。
+- **音频链路：** 先确认实际 PCM 来源、输出路径、采样率/声道/格式和时间戳，再验证 FFT 数值及音画延迟；无法覆盖的播放路径必须明确标记。
 
 必要验证保留以下底线：
 - 新接入的模式能正确加载默认资源并进入/退出播放状态；
