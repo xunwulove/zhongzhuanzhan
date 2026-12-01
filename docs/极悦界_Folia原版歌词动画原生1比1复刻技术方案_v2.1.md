@@ -17,6 +17,7 @@
 - 18 种内建模式均纳入长期移植范围，但应先盘点极悦界已有成果；难度表不是剩余工作量表。
 - 共享渲染基础设施应服务各模式，而不是把 18 种效果统一成一种视觉模板。
 - 默认采用单一动态 Canvas/Surface 与统一渲染 Runtime；统一渲染宿主不意味着简化 Folia 原版动画，18 种模式的原版算法、图层、时序和视觉效果必须完整保留或等价实现。
+- **整体架构沿用统一 Canvas + 统一 Folia Runtime，不改为 ProjectM 完整引擎架构。** ProjectM 定位为原生 GLES 渲染技术的重点参考及候选代码复用来源，优先研究其 GL 线程、Shader、Texture/FBO、Feedback、Render Pass、转场、资源缓存和移动 GPU 优化；不得用 MilkDrop/Preset Runtime 替代 Folia 的 18 种效果模块。
 - Folia 原版有明确默认值时直接采用；无默认值或存在产品取舍时，必须交由用户决定。
 - 验证采取风险驱动和变更驱动方式：保留必要验证，不对没有变化且已有充分证据的内容重复全量验证。
 
@@ -316,6 +317,45 @@ Cadenza、Cappella、Claddagh、Classic、Diorama、Nebbia、Fume、Hanabi、Lum
 **原版动画完整性判断：** 从架构上，一个统一 Canvas + Runtime 完全可以承载 Folia 原版的多层动画；它不会天然限制 18 种模式的视觉复杂度。是否达到原版效果，取决于是否完整迁移各模式的资源、算法、场景结构、GPU 能力和时间行为，而不是 Canvas 数量。对于原版依赖的高级 GPU 效果，必须在统一 Runtime 内提供等价实现或原生扩展。架构可行不等于当前移植已经完成，任何模式的完成状态仍以实际代码和对照证据为准。
 
 **验收原则：** 以 Folia 原版默认形态为基准，做必要的整体视觉与行为对照，并验证统一宿主的稳定性、帧时间、CPU/GPU、内存和 Surface 生命周期。无需把每个内部图层或每项优化拆成独立 A/B、消融实验或开发前置门槛；只有整体结果不达标、出现具体视觉回归/性能问题，或某项效果存在明确技术阻断时，才追加针对性诊断。
+
+### 架构决策：沿用统一 Folia Runtime，ProjectM 作为 GLES 技术参考
+
+**最终决策：继续采用本方案既定的“统一动态 Canvas/Surface + 统一 Folia Runtime + 多渲染后端 + 18 种独立效果模块”架构，不将 ProjectM 整体替换为 Folia 的执行引擎，也不因 ProjectM 的发现而另起一套平行渲染架构。**
+
+两者的职责边界如下：
+
+| 层级 | 极悦界采用方案 | ProjectM 的定位 |
+|---|---|---|
+| Android 宿主与 Surface | 极悦界自己的 Native Visualizer Host，统一管理 Surface/EGL 生命周期 | 参考其 Android GL 线程和宿主集成方式 |
+| 动画运行时 | 极悦界 Folia Runtime，保留 Folia 的场景、参数、时间轴和效果生命周期 | 不采用其 MilkDrop Preset Runtime 替代 Folia |
+| 效果模块 | 18 种 Folia Visualizer 独立迁移，保留原版算法和视觉语义 | 不把 Folia 效果改写成 MilkDrop 预设 |
+| GPU 渲染底座 | 统一 GLES Backend / RenderGraph | 重点研究并评估复用其 Shader、Texture、FBO、Feedback、Pass、转场及资源管理实现 |
+| 音频与媒体时钟 | 沿用极悦界播放器和统一 MediaClock；按 Folia 原版需要提供音频特征 | ProjectM 音频分析链仅作参考，不替换极悦界播放器时钟与数据链 |
+
+**ProjectM 优先研究的技术范围：**
+
+1. GL 线程约束、命令队列、线程间数据交换和 EGL/Context 生命周期；
+2. Shader Program 管理、编译预热与缓存；
+3. Texture、Framebuffer Object、RenderTarget 和资源复用；
+4. Feedback / Ping-Pong Texture、多阶段渲染及 Pass 合并条件；
+5. 画面转场、离屏渲染和纹理尺寸策略；
+6. 顶点/索引数据提交、批处理及移动 GPU 带宽优化；
+7. 预设切换、资源释放、Context 丢失恢复和诊断方式。
+
+**复用边界与验证要求：**
+
+- 优先复用可独立于 MilkDrop 预设模型的通用底层代码或实现方法；凡依赖 ProjectM Preset、MilkDrop 变量/方程、Waveform/Shape 语义或其专有状态模型的部分，不得直接作为 Folia 通用接口。
+- “参考实现”不等于“可直接复制”。每个候选模块必须核对真实源码路径、上游版本、依赖闭包、许可证、Android/GLES 兼容性、线程/Context 前提和与现有极悦界代码的重复情况，再决定原样复用、最小适配、借鉴重写或不采用。
+- ProjectM 上游与 Android 分支的 GLES 要求、补丁和构建配置可能不同；必须以实际选定的 commit、Android 构建配置和目标设备能力为准，不得仅凭项目名称或 README 宣称兼容。
+- 不为引入 ProjectM 而额外创建第二个动态 Surface、第二套帧循环、第二个 EGL 生命周期管理器或重复的音频解码链。
+- 不得为追求 Pass 数量最少而改变 Folia 效果。Pass 合并必须满足输入输出依赖、反馈读取、混合顺序、精度和最终视觉行为均等价。
+- 该决策确定的是架构边界，不代表 ProjectM 代码已经被移植或验证可直接集成；实际复用清单须经源码审查、构建验证和目标设备测试后确定。
+
+**新增的统一基础能力要求：**
+
+- RenderGraph 必须支持多个逻辑 RenderPass、FBO/离屏 RenderTarget、纹理依赖、Blend/Mask/Filter、Feedback/Ping-Pong 和最终合成；单一 Surface 不限制内部 Pass、图层或纹理数量。
+- 统一粒子基础设施应支持发射器、生命周期、运动参数、批处理/Instancing、纹理图集和必要的拖尾/反馈能力；但各 Folia 模式的粒子生成规则、随机行为和运动算法仍由对应效果模块保留，不得被通用粒子系统简化或替换。
+- 统一 Runtime 管理媒体时间、帧调度、资源生命周期和渲染上下文；各后端不得各自启动独立的逐帧循环。
 
 ### 架构目标
 
