@@ -1,9 +1,16 @@
 # 极悦界 Folia 原版歌词动画原生 1:1 复刻实施方案
 
-> **版本：2.1（实施规格补全版）**  
-> **日期：2026-11-30**  
+> **版本：2.2（2026-12-02 核查修订版，双目标口径）**  
+> **日期：2026-12-02**  
 > **用途：供豆包 AI 阅读、理解项目约束、审查现有代码并分阶段实施。**  
 > **上游基线：** `chthollyphile/folia-major`，commit `a82d000d077e4731427bff895db5dc6b3c3c8c7b`。
+>
+> **两个并列硬目标（2026-12-02 增补）：**
+> - **目标 A（复刻）**：默认形态的画面、图层顺序、时间行为对上原版，判据是 P0–P3 复用等级 + 关键帧/参数对照，不以“肉眼相似”结案。
+> - **目标 B（性能）**：沉浸播放页的 CPU、帧时间、掉帧、内存与流畅度在真机预算内；任何为达成 A 而引入的固定开销（Surface 数、每帧跨线程往返、全屏半透明合成带宽）必须先记账再实施。
+> - 两条冲突时不得静默取舍：必须写明“为 A 牺牲了多少 B”或“为 B 降级了哪一项视觉”，交项目方确认。
+>
+> **文件名说明：** 中转站路径保留 `_v2.1.md` 以免旧链接失效，版本号以本行头部为准。
 
 ## 阅读说明与执行摘要
 
@@ -12,9 +19,10 @@
 **当前已确定的关键决策：**
 
 - Folia 只作为沉浸播放页的一套全局样式，不建设复杂自定义编辑器或参数面板。
-- 正式技术路线为 Android 原生渲染；WebView 路线已废弃。原 WebView PoC 仅保留为研究记录，不合并主干，也不继续修复。Folia 动态画面的默认最终输出由一个 Native Visualizer Host 和统一 GLES 合成链负责；Skia/Android Canvas 是按需使用的二维资产生产或离屏绘制工具，不默认建立第二套独立动态 Surface。
+- 正式技术路线为 Android 原生渲染；WebView 路线已废弃。原 WebView PoC 仅保留为研究记录，不合并主干，也不继续修复。
+- **渲染后端按档分配，不设全局唯一后端（2026-12-02 修正）：** 文字/二维档走 RN Skia 单 Canvas（本仓 12 个 Folia 档中 10 个在此路径）；需要原版 GLSL 光场、FBO 反馈、后处理或多 Pass 的档（`nebbia`、`tempera`、`lumiere` 的 1:1 光场、`sonnet` 的 lens/print/glitch）走自建 EGL/GLES（已有 `GlesLumiereView` 作基座）；3D 档（`diorama`、`metaphor`、`machi`）复用同一 GLES 上下文内的最小 Scene 层。三条路径共同遵守“一个档只占一个动态 Surface”。
 - 目标是尽可能复用 Folia 原版资产、算法、轨迹、参数和时间行为，不接受只做“外观相似”的重画。
-- 18 种内建模式均纳入长期移植范围，但应先盘点极悦界已有成果；难度表不是剩余工作量表。
+- 18 种内建模式均纳入长期移植范围（18 是上游模式数；本仓 17 个档位槽 = 12 Folia 档 + 5 自研档，两个数都对、不冲突）；先盘点已有成果，难度表不是剩余工作量表。
 - 共享渲染基础设施应服务各模式，而不是把 18 种效果统一成一种视觉模板。
 - 默认采用单一动态 Canvas/Surface 与统一渲染 Runtime；统一渲染宿主不意味着简化 Folia 原版动画，18 种模式的原版算法、图层、时序和视觉效果必须完整保留或等价实现。
 - **整体架构沿用统一 Canvas + 统一 Folia Runtime，不改为 ProjectM 完整引擎架构。** ProjectM 定位为原生 GLES 渲染技术的重点参考及候选代码复用来源，优先研究其 GL 线程、Shader、Texture/FBO、Feedback、Render Pass、转场、资源缓存和移动 GPU 优化；不得用 MilkDrop/Preset Runtime 替代 Folia 的 18 种效果模块。
@@ -22,6 +30,21 @@
 - 验证采取风险驱动和变更驱动方式：保留必要验证，不对没有变化且已有充分证据的内容重复全量验证。
 
 **重要事实边界：** 本文中对 Folia 模式的难度评估属于源码结构和渲染技术路径层面的工程判断；极悦界依赖配置属于仓库文件核查结果。任何“已实现”“可运行”“性能达标”结论仍须以极悦界当前代码、构建结果和实际证据为准。
+
+### 现状基线（2026-12-02 代码核查，非推断）
+
+| 项 | 实测 |
+|---|---|
+| 档位总量 | `IMMERSIVE_STYLE_VALUES` 17 项 = 12 个 Folia 档 + 5 个自研档（`classic`/`spectrum`/`moon`/`lake`/`star`） |
+| Folia 18 档覆盖 | `foliaStage/engine/registry.ts`：6 已移植（partita/claddagh/fume/pendolo/hanabi/sonnet）、6 部分（glowword←classic / confide←tilt / mindscape←cadenza / cappella / monet / lumiere）、6 未做（still/diorama/metaphor/machi/nebbia/tempera） |
+| Skia | 现役后端：25 个源文件 import，沉浸层 8 文件 9 处 `<Canvas>`；安装版 1.5.0 |
+| 花火 Surface 数 | 单档 7 个 Skia Canvas：天空 FxCanvas / 环境 back / 拼贴 / 爆发 / 环境 front / 辉光 / 片尾（`hanabi.tsx:381/382/391/392/422/431/437`） |
+| 原生 GLES | 已有 `android/.../gles/GlesLumiereView.kt`（870 行、35,685 B，TextureView + EGL14 + GLES30 + 独立渲染线程，上游绘光 uniform 全保留）；`GlesLumiereManager` 为 RN `SimpleViewManager`；JS 侧 `src/glesLumiere/index.tsx` 可跑，标注未进产品链路 |
+| 音频响应 | 未接通：GLES PoC 里 `bass` 写死 0；播放器 TrackPlayer 4.1.1 + ExoPlayer 2.19，无 PCM tap / 原生 FFT |
+| 共享内核 | 已有 `clock.ts`（媒体时钟）、`registry.ts`、`layerContract.ts`、`assetRegistry.ts`、`textManifest`（B2–B5） |
+| CPU 基线 | 模拟器沉浸层 151%–159%（2 核上限 200%）、普通播放页 33%–39%；真机 graphicsstats 四窗口 janky 27.56%–50.95%，对照原版 1.06% |
+
+**操作口径：** 上表是“已经发生过的事实”，不是目标。后续建议必须与之对齐——不得再把“从零建 GLES Host”写成阶段 1，也不得把“Skia 是否在用”当前提。
 
 ---
 
@@ -35,14 +58,14 @@
 
 - 仓库：[`chthollyphile/folia-major`](https://github.com/chthollyphile/folia-major)
 - 锁定 commit：`a82d000d077e4731427bff895db5dc6b3c3c8c7b`
-- 上游版本信息：曾识别为 0.8.2；实施前须再次核验，不得静默切换基线。
+- 上游版本信息：已核验为 **0.8.2**（`package.json: version`，2026-12-02）；基线如需变更须单独评估，不得静默切换。
 
 ### 项目目标与已确定决策
 
 1. 目标是尽可能完整地迁移 Folia 原版视觉资产、绘制算法、动画行为、歌词表现和时间行为，而不是重新设计一套“看起来像 Folia”的动画。
-2. 正式路线采用 Android 原生渲染：OpenGL ES（优先 GLES 3.0）承担高频 GPU 动画；Skia/RN 层承担适合二维绘制和交互的内容；播放业务继续由极悦界现有播放器体系负责。
+2. 正式路线采用 Android 原生渲染，后端按档分配：文字/二维档用 RN Skia 单 Canvas；GLSL/FBO/后处理档用自建 EGL/GLES 3.0；3D 档在同一 GLES 上下文内建最小 Scene 层；播放业务继续由极悦界现有播放器体系负责。
 3. **WebView 路线已由项目方明确废弃。** 不再继续修复 WebView stage handshake、消息桥、时钟同步或 WebView 内核兼容性；原 WebView PoC 分支保留为研究记录，不合并 main。
-4. 先完成源码和资源审计，再建立最小原生渲染闭环；不得未经审计就大规模重写或自行仿制视觉效果。
+4. 先完成本轮涉及模式的源码与资源审计再动手；已审计且有代码证据的部分不重复，不得未经审计就大规模重写或自行仿制视觉效果。
 5. 每种 Visualizer、每类歌词效果独立验收；单个效果通过不代表整个 Folia 系统完成。
 
 这是本次修订新增的产品决策，必须作为实现边界执行。
@@ -194,6 +217,8 @@
 
 Cadenza、Cappella、Claddagh、Classic、Diorama、Nebbia、Fume、Hanabi、Lumiere、Machi、Metaphor、Monet、Partita、Pendolo、Sonnet、Still、Tempera、Tilt。
 
+同一文件里还有两个**明确默认值**，移植时直接采用：`DEFAULT_VISUALIZER_MODE = 'classic'`（默认模式）、`DEFAULT_VISUALIZER_BACKGROUND_MODE = 'latent'`（默认背景）。运行时注册表是 `components/visualizer/registry.tsx`（`import.meta.glob` 从各模式 `entry.tsx` 发现），`visualizerModes.ts` 只是字符串校验清单。上游渲染依赖版本：`pixi.js ^8.21.0`、`three ^0.185.1`、`@react-three/fiber ^9.8.1`、`@react-three/postprocessing ^3.1.2`（均声明在 devDependencies）。
+
 难度评估指 Android 原生移植的工程复杂度，不等于视觉价值、运行性能或最终完成质量。难度主要由渲染范式、场景组织、资源链、动画时间轴和平台专有 API 决定。由于部分模式已经在极悦界移植，表中难度不能直接当作剩余工作量；实际排期必须先看当前代码的完成状态和可复用成果。
 
 难度等级：
@@ -223,7 +248,7 @@ Cadenza、Cappella、Claddagh、Classic、Diorama、Nebbia、Fume、Hanabi、Lum
 | Machi（町景） | 很高 | `createMachiRuntime.ts`、engine、scenes、beat effects | 城市场景、环境状态、天气/灯光、镜头和节拍特效 |
 | Nebbia（雾笺） | 很高 | 自建 WebGL2；`nebbiaGl.ts`、fog/mask/noise/snow 等模块 | 多通道 Shader、纹理/FBO、雾玻璃、水珠、透明合成和能力降级 |
 | Hanabi（花火） | 很高 | PixiJS；`createHanabiPixiRuntime`、`program.ts`、scene/catalog/粒子模块 | 分镜编译、场景树、粒子、装饰纹理、转场和缓存 |
-| Lumiere（绘光） | 很高 | PixiJS + GLSL；`createLumierePixiRuntime`、`lightFieldShader.ts`、light rig | 体积光场、烟雾/光束公式、Rig、纹理和多层合成 |
+| Lumiere（绘光） | 很高 | PixiJS + GLSL；`createLumierePixiRuntime`、`lumiere/light/lightFieldShader.ts`、light rig | 体积光场、烟雾/光束公式、Rig、纹理和多层合成 |
 | Sonnet（商籁） | 很高 | PixiJS；`sonnetProgram.ts`、semantic、shot 和 scene builder 模块 | 确定性 PV 时间轴、分镜系统、动态图形、文字和转场 |
 | Tempera（凝彩） | 很高 | PixiJS；`temperaProgram.ts`、shot profiles、composition 等模块 | 构图程序、纸片/图形图层、纹理、滤镜、景深和转场 |
 
@@ -242,6 +267,29 @@ Cadenza、Cappella、Claddagh、Classic、Diorama、Nebbia、Fume、Hanabi、Lum
 
 核心结论：18 种模式不应被实现成 18 套彼此隔离的渲染系统。应先建立共享的原生渲染基础设施，再让各模式以独立效果模块接入。共性能力复用，但不能为了统一而抹平各模式独有的场景、材质、轨迹和视觉规则。
 
+### 极悦界现状对照（2026-12-02，来源 `foliaStage/engine/registry.ts`）
+
+| 上游模式 | 本仓档位 | 状态 | 现役后端 | 到 1:1 的必要条件 |
+|---|---|---|---|---|
+| still | — | 未做 | — | 无（二维文字，可直接并入 Skia 路径） |
+| classic | glowword | 部分 | RN Text | 副字幕层、语义分词、扫光逐帧对照 |
+| tilt | confide | 部分 | RN Text | 同上 + 倾斜基线与断行规则 |
+| cadenza | mindscape | 部分 | RN Text | 同上 + 浅色主题对比度（已走 stagePalette） |
+| cappella | cappella | 部分 | Skia | 补 @提及与表情资源、角色位次 |
+| monet | monet | 部分 | Skia | 补逐行插画资产 |
+| lumiere | lumiere | 部分 | Skia | **真光场需 GLES（现为 Skia 等价重实现）** |
+| partita | partita | 已移植 | Skia | 按字宽反解 overlap |
+| claddagh | claddagh | 已移植 | Skia | — |
+| fume | fume | 已移植 | Skia | — |
+| pendolo | pendolo | 已移植 | Skia | P4 网格 + 单应投影（渲染器待定） |
+| hanabi | hanabi | 已移植 | Skia | 精灵软边/纹理精度；Surface 7→1 |
+| sonnet | sonnet | 已移植 | Skia | MG 图形组 + lens/print/glitch 后处理 → **GLES** |
+| diorama / metaphor / machi | — | 未做 | — | 3D 底座（GLES Scene 层） |
+| nebbia | — | 未做 | — | **GLES（多通道 Shader + FBO）** |
+| tempera | — | 未做 | — | **GLES（景深/滤镜/纸片合成）** |
+
+结论：GLES 的启用条件是“该档需要原版 GLSL/FBO/后处理/3D”，共 5 类 6 档；其余二维档留在 Skia 单 Canvas 更省、更准。
+
 ## 4. 统一原生渲染架构与关键技术实现
 
 | 层级 | 职责 | 边界 |
@@ -250,13 +298,14 @@ Cadenza、Cappella、Claddagh、Classic、Diorama、Nebbia、Fume、Hanabi、Lum
 | Native Adapter | 将播放器状态、媒体时钟、歌词时间轴、音频特征转换成稳定原生接口 | 处理 seek、pause、buffer、切歌、播放速度变化与 generationId |
 | Folia Visualizer Core | 承载迁移的 shader、mesh、动画曲线、参数映射、效果配置 | 尽量保持原版算法，平台差异通过适配层隔离 |
 | GLES Renderer | EGL/GLES 上下文、纹理、buffer、FBO、绘制和合成 | 高频 GPU 渲染，不依赖 JS 帧循环 |
-| Skia / 2D Renderer | 适合二维绘制的歌词文字、描边、渐变和装饰层 | 只有确认原版效果可等价表达且合成正确时使用 |
+| Skia / 2D Renderer | 二维档的整档输出：歌词文字、描边、渐变、图片与装饰层 | 现役后端（25 文件 / 9 Canvas）；一个档只允许一个 Canvas |
 | Android 播放/音频层 | 继续使用项目现有播放器；在可行位置获取音频分析数据 | 不重复解码音频，不阻塞音频输出线程 |
 
 ### 技术选型
 
-- 优先评估 OpenGL ES 3.0；只有目标设备或具体效果确有需求时，再制定 GLES 2.0 降级路径。
-- 使用 GLSurfaceView 或自建 EGL/Surface 封装原生渲染组件；最终选择由项目 Android 架构、Surface 合成 PoC 和生命周期测试决定。
+- 优先评估 OpenGL ES 3.0；只有目标设备或具体效果确有需求时，再制定 GLES 2.0 降级路径。GLES 只服务需要原版 GLSL/FBO/后处理的档，不承担文字档。
+- **宿主形态已由现网决定（2026-12-02）：** TextureView + 自建 EGL14 封装（`GlesLumiereView` 已验证：不挖洞、RN 叠层与 Z-order 安全），不再新起 GLSurfaceView 方案；代价是每帧一次合成拷贝，须计入目标 B 预算。
+- **同档 Surface 上限：** 纯 GLES 档 1 个；GLES 与文字共存时允许“GLES Surface + RN Text 叠层”= 2 个，并登记在案。
 - RN 侧通过原生组件传递低频状态，GL 线程独立完成绘制。
 - 使用 Choreographer 提供帧调度/时间戳，GL 线程执行绘制；避免 JS requestAnimationFrame 与原生定时器双重驱动。
 
@@ -274,10 +323,12 @@ Cadenza、Cappella、Claddagh、Classic、Diorama、Nebbia、Fume、Hanabi、Lum
 - 切歌使用 generationId 或等价机制，防止上一首歌的异步歌词/音频数据进入新一首歌。
 - 帧调度与动画时间分离：Choreographer 负责何时绘制，媒体时钟负责当前应呈现的动画状态。
 
+- **现状修正（2026-12-02）：Skia 不是“候选”，是现役二维后端。** 本仓 25 个源文件 import Skia，沉浸层 8 文件 9 处 `<Canvas>`，12 个 Folia 档中 10 个在此路径；不要再把“是否使用 Skia”列为待核实项。
 - Skia 可用于歌词文字、描边、渐变、噪点、装饰件等二维内容，但应先确认 Folia 原版相应部分的实现方式，以及 Skia 能否等价表达。
+- **同一档的 Skia 图层必须收敛到一个 `<Canvas>`**（内部用 Group/Paint 排序与 derived 透明度表达层级），禁止“一个图层一个 Canvas”。
 - 优先复用原版字体文件、字号、字重、字距、行距、描边、阴影、渐变和排版参数；不能只按截图目测重建。
 - 如果原版图案本身由 WebGL/Shader 绘制，不应为了方便将其改成 Skia 手绘；应优先迁移其原始 GPU 绘制逻辑。
-- 如果 GL 与 Skia 使用独立 Surface，必须验证透明度、Z-order、裁剪、旋转、缩放、刷新同步和设备合成；必要时考虑统一渲染 Surface。
+- 若某档同时需要 GLES 光场与二维内容，优先用“GLES Surface + RN Text 叠层”（2 个 Surface 上限），并逐项验证透明度、Z-order、裁剪/圆角、旋转缩放、刷新同步与页面转场；不得在同一档再挂第三个 Skia 动态 Surface。
 - 极悦界现有形状绘制经验可以作为工程参考，但不能替代 Folia 原版图形资产。
 
 - 播放仍由极悦界现有 ExoPlayer/TrackPlayer 体系管理，不在 WebView 或 JS 层二次解码。
@@ -314,23 +365,28 @@ Cadenza、Cappella、Claddagh、Classic、Diorama、Nebbia、Fume、Hanabi、Lum
 6. **统一调度与时间。** 由统一 Runtime/帧调度器驱动绘制，各效果读取同一权威媒体时钟；不得为每个图层创建独立定时器或 JS 帧循环。帧率变化只影响采样频率，不得改变动画速度、粒子生命周期或歌词同步。
 7. **控制 Surface 数量。** 不把“每个图层一个 Canvas/Surface”作为默认实现，也不把多个 Canvas 作为无条件折中方案。只有存在明确的平台约束或经过整体验收证明确有必要时，才允许增加额外 Surface，并记录其用途、合成成本和生命周期。
 
+**在现有 RN Skia 栈的等价落地（2026-12-02）：** 上述“单 Surface”原则不需要等 GLES 才能兑现。RN Skia 的一个 `<Canvas>` 就是一个 TextureView + 一个 SurfaceTexture；把同档的天空、环境、粒子、拼贴、辉光、片尾合进同一个 `<Canvas>`，用内部 Group 顺序与 derived 透明度表达层级，即可在不换后端的前提下把固定成本从 N 个 Surface 降到 1 个。花火当前 7 个 Canvas 应作为首个样板；这是目标 B 优先级最高的一步，不依赖 GLES 立项。
+
+**Surface 预算（目标 B 硬约束）：** 一个档 ≤ 1 个动态 Surface 为达标线；“GLES + RN 文字”共存档 ≤ 2；任何超出必须写明用途、每帧合成开销与生命周期，作为例外登记。
+
 **原版动画完整性判断：** 从架构上，一个统一 Canvas + Runtime 完全可以承载 Folia 原版的多层动画；它不会天然限制 18 种模式的视觉复杂度。是否达到原版效果，取决于是否完整迁移各模式的资源、算法、场景结构、GPU 能力和时间行为，而不是 Canvas 数量。对于原版依赖的高级 GPU 效果，必须在统一 Runtime 内提供等价实现或原生扩展。架构可行不等于当前移植已经完成，任何模式的完成状态仍以实际代码和对照证据为准。
 
 **验收原则：** 以 Folia 原版默认形态为基准，做必要的整体视觉与行为对照，并验证统一宿主的稳定性、帧时间、CPU/GPU、内存和 Surface 生命周期。无需把每个内部图层或每项优化拆成独立 A/B、消融实验或开发前置门槛；只有整体结果不达标、出现具体视觉回归/性能问题，或某项效果存在明确技术阻断时，才追加针对性诊断。
 
-### 渲染拓扑收敛：一个动态输出、统一 GLES 最终合成
+### 渲染拓扑收敛：按档分配后端，一个档一个动态输出
 
 本方案中的“单一动态 Surface”是默认产品与工程目标，不代表内部只有一个绘制步骤。为避免 Skia、GLES、Filament 各自形成独立动态输出链，明确以下约束：
 
-1. **Folia 动态画面的默认最终输出后端为统一 GLES Renderer。** Native Visualizer Host 管理一个主要动态 Surface、一个明确归属的 EGL 生命周期和统一 GL 绘制线程；所有动态图层最终进入同一合成链。
-2. Folia 原版需要的 Shader、Mesh、粒子、反馈纹理、FBO、后处理和最终合成直接由统一 GLES RenderGraph 承担。逻辑图层和 RenderPass 可以很多，但不得因此创建多个 Android 动态 Surface。
-3. **Skia 不默认作为与 GLES 并列的独立动态 Surface 后端。** 优先将其用于文字测量/字形栅格化、路径和图形资产生成、离屏绘制、缓存或纹理生产；需要参与最终动态画面的结果，应通过可验证的纹理/位图上传或受支持的 GPU 共享路径进入统一 GLES 合成。
+1. **输出后端按档分配，不设全局唯一后端。** 文字/二维档的最终输出是该档唯一的 Skia Canvas；GLSL 档的最终输出是该档唯一的 GLES Surface；3D 档复用同一 GLES 上下文。同一个档不得同时存在两套动态输出。
+2. 需要原版 Shader、Mesh、粒子、反馈纹理、FBO、后处理与多 Pass 的档，直接进入 GLES RenderGraph；逻辑图层和 RenderPass 可以很多，但归属同一个 EGL 上下文与同一 GL 线程。
+3. **Skia 与 GLES 不并存于同一档。** Skia 负责二维档的整档输出；GLES 档若需要文字，用 RN Text 叠层或离屏栅格化上传，不在同一档再挂第二个 Skia 动态 Surface。两者不假设共享 GPU Context/纹理，需要互操作时按第 4 条条件验证。
 4. 不得假设 Skia 与自建 EGL/GLES Renderer 自动共享 GPU Context、纹理或同步状态。任何 GPU 纹理互操作必须明确 Context 共享条件、纹理格式/所有权、同步栅栏、资源释放和设备兼容性；若做不到，采用受控离屏栅格化/上传，或由 GLES 原生实现对应绘制能力。
 5. 不强制所有动态文字都采用 CPU 光栅化。根据 Folia 原版字体、字形塑形、emoji、字距、逐字高亮和动画语义，选择 Skia 离屏、Glyph Atlas、原生 GLES 字形渲染或其他等价路径；不得因减少 Surface 而损害文字正确性。
-6. SurfaceView 与 TextureView 不是可无条件互换的实现细节。必须结合 RN 控件叠加、Z-order、圆角/裁剪、透明度、页面转场、缩放、旋转和系统合成行为评估；选择一个主方案并验证其生命周期与页面集成。TextureView 可作为合成需求明确时的备选，不意味着应额外增加第二个动态 Surface。
+6. SurfaceView 与 TextureView 不是可无条件互换的实现细节。本项目已选 **TextureView**（`GlesLumiereView` 即 TextureView 派生），原因是 SurfaceView 会挖洞、RN 叠层与 Z-order 不可控；代价是每帧一次合成拷贝，须计入预算。该选择不意味着应额外增加第二个动态 Surface。
 7. 额外动态 Surface 仅在有明确平台限制且端到端验证证明必要时允许；必须记录新增 Surface 的用途、刷新率、同步机制、合成开销、生命周期和相对单 Surface 方案的收益。
+8. **Surface 数是目标 B 的记账项。** 每增加一个动态 Surface 必须给出：前后 Surface 数量、每帧 updateAndRelease/合成次数、CPU 与 janky 变化；未记账的“顺手加一层”不接受。
 
-**推荐数据流：** RN 播放页与播放器状态 → Native Visualizer Host / Folia Runtime → 统一 GLES RenderGraph（必要时消费 Skia/Canvas 生成的离屏资产）→ 一个主要动态 Surface。静态封面、低频 UI 控件等可留在 RN/View 层，但不应把连续动画拆散到多个独立 Surface。
+**推荐数据流（按档）：** RN 播放页与播放器状态 → Folia Runtime（媒体时钟、歌词时间轴、低频 props）→ **二维档**：单个 Skia `<Canvas>`（内部 Group 分层，必要时消费离屏资产）；**GLSL/3D 档**：单个 GLES Surface（同一 EGL 上下文与 GL 线程，必要时消费 Skia 离屏纹理）。静态封面、低频 UI 控件留在 RN/View 层；任何档都不得把连续动画拆散到多个独立 Surface。
 
 ### 统一渲染基础设施的边界
 
@@ -339,6 +395,38 @@ Cadenza、Cappella、Claddagh、Classic、Diorama、Nebbia、Fume、Hanabi、Lum
 - 统一 Particle Infrastructure 只统一 Buffer、纹理图集、Instancing、批量提交、资源池和通用生命周期等底层能力。每种 Folia 模式继续保留自己的粒子生成规则、随机分布、运动/积分算法、生命周期语义和视觉参数；不得用一个通用模拟算法替换原版粒子系统。
 - 3D 能力先在共享 GLES 后端内实现 Folia 实际需要的最小 Scene/Node/Camera/Mesh/Material/Light 能力。Filament 仅作为特定 3D 模式的专项候选，不是当前必建后端；只有源码审计证明其能力可显著降低实现成本，且能解决与统一输出链的集成、纹理共享和生命周期问题，才单独立项。
 - 以上约束是目标架构，不代表相关模块已经存在或通过实机验证。实现状态必须以极悦界源码、构建和设备测试为准。
+
+### 性能预算与 CPU 口径（目标 B）
+
+**原则：性能是第二个验收面，不是“以后优化”。** 固定成本（Surface 数量、每帧跨线程往返、全屏半透明合成带宽、每层独立 worklet 调度）必须在上线前记账，因为这类成本不随内容缩小。
+
+现状基线（已实测，作为“改造前”）：
+
+| 指标 | 现状 | 采集口径 |
+|---|---|---|
+| 沉浸层 CPU | 151%–159%（2 核上限 200%） | AVD `JiyueJie_Phone` / API 28 / 1080×2400@420 |
+| 普通播放页 CPU | 33%–39% | 同上，同曲同时段 |
+| janky 帧占比 | 27.56%–50.95%（四窗口） | `dumpsys graphicsstats com.jiyuejie.music` |
+| 对照原版 | 1.06%（小红书 0.81%–1.73%） | 同口径统计 |
+| Surface 数（花火单档） | 7 | `<Canvas>` 挂载点计数 |
+
+目标值（**建议值，须项目方确认后固化；未确认前不得当验收线**）：
+
+| 指标 | 建议目标 | 判据 |
+|---|---|---|
+| 沉浸层 CPU | ≤ 普通播放页的 1.5 倍（按现状基线约 50%–59%） | `top -m 1 -s cpu`，稳定播放 60s 均值 |
+| janky | ≤ 5% | graphicsstats 同窗口统计 |
+| 帧时间 | P95 ≤ 20 ms、P99 ≤ 33 ms | 帧时间分布，不用平均 FPS |
+| Surface 数 | 单档 ≤ 1；GLES+文字档 ≤ 2 | 代码挂载点计数 |
+| 内存 | 切歌 20 次后 RES 增长 ≤ 10% | `dumpsys meminfo` |
+
+三个杠杆（按收益排序，均属工程内部实现，不改原版视觉）：
+
+1. **减 Surface：** 同档多 Canvas → 单 Canvas（花火 7→1 是最大单笔收益）。
+2. **减每帧跨线程往返：** 一档一个调度入口，禁止每层各自 worklet/定时器；Atlas 批量绘制继续用。
+3. **减合成带宽：** 避免多层近全屏半透明叠加；辉光用单 Pass 的 blur + threshold，而不是多层叠加；必要时降渲染分辨率（须记为有损降级）。
+
+红线：**不得用“降粒子数/降模糊质量/降渲染分辨率”冒充性能优化而不记账。** 每项可见降级都要在 §8 里标“有条件通过”，并交项目方确认。
 
 ### 架构决策：沿用统一 Folia Runtime，ProjectM 作为 GLES 技术参考
 
@@ -533,14 +621,14 @@ interface FoliaVisualizer {
 
 ### 建设顺序
 
-1. 盘点现有移植成果、Skia/Canvas 使用点、Android Surface/EGL/GLES 代码和播放器数据链；复用已有且有证据的实现，不重复建设。
-2. 建立最小 Native Visualizer Host 闭环：一个主要动态 Surface、明确的 EGL/GL 线程所有权、帧请求机制、基础 Shader/Texture/Buffer 和资源销毁/重建。
-3. 尽早选择一个源码依赖复杂、能覆盖真实渲染难点的 Folia 代表效果，完成端到端迁移 PoC；至少覆盖其实际使用的图层、纹理、Pass、反馈/粒子或 3D 能力，而不是只用三角形或简单 Shader 证明 GLES 可用。
-4. 根据该代表效果和其他已审计模式的真实依赖，补齐最小必要 RenderGraph、FBO/RenderTarget、Texture Pool、Shader Cache、Blend/Mask/Filter、反馈和批处理能力。
-5. 验证二维文字/装饰资产如何进入统一 GLES 最终合成链；Skia 优先作为离屏/资产生产能力评估，不预设第二个动态 Surface。
-6. 接入统一 MediaClock、歌词时间轴和播放器状态；按真实 PCM 接入条件建设音频分析，不阻塞音频输出线程。
-7. 按 Folia 实际需求补足最小 3D 能力；Filament 只有通过专项集成评估后才可引入。
-8. 以各模式真实依赖驱动后续基础设施演进，避免先造庞大通用引擎再寻找使用场景。
+1. **盘点（已完成，2026-12-02）：** `registry.ts` 6/6/6 + 5 自研；Skia 使用面 25 文件 / 9 Canvas；GLES PoC 与音频链缺口见“现状基线”。本阶段不再重复。
+2. **目标 B 第一刀（2D 档代表）：** 花火 7 Canvas → 1 Canvas，保持图层顺序、透明度与既有参数；出装机 CPU/janky 前后对照。这是“单 Surface”原则的等价落地，不依赖 GLES。
+3. **目标 B 第二刀（GLES 档代表）：** 把 `GlesLumiereView` 泛化为单档 GLES Host（一个 Surface、一个 GL 线程、统一帧请求），先服务 lumiere 真光场 1:1；继承上游 uniform 语义，不重写 shader。
+4. **音频链：** 接 ExoPlayer `AudioProcessor` 或 `Visualizer` 取 PCM，原生 FFT + 时间戳 + generationId，替换 `bass` 写死 0；验证不阻塞音频输出线程。
+5. **补齐共享基础设施：** 只按第 2、3、4 步真实用到的 Pass/FBO/纹理池/Program 缓存补齐，不预建。
+6. **其余 GLSL 档：** sonnet 后处理 → nebbia → tempera，逐档接 GLES，每档独立验收。
+7. **3D 档：** diorama/metaphor/machi 在已有 GLES 上下文内建最小 Scene 层；Filament 只在专项评估通过后引入。
+8. **逐档设备验收：** 视觉（§8）与性能（§4 预算表）同批采集，缺一不结案。
 
 ### 基础设施设计的关键约束
 
@@ -584,6 +672,10 @@ Folia 混合使用普通二维文字动画、Canvas 2D、自建 WebGL、PixiJS �
 **版本兼容注意：** 当前项目此前审查记录为 React Native 0.76.5。Skia v2 文档给出的 RN 兼容条件是 RN >= 0.79、React >= 19；对于 RN <= 0.78 / React <= 18，文档要求使用 @shopify/react-native-skia 1.12.4 或更早版本。因此不得直接将最新版 Skia 升级进当前项目。若采用，应先确认项目实际 React 版本、Fabric/旧架构配置、Gradle/NDK 依赖，再锁定兼容版本。当前项目 New Architecture 此前记录为关闭，这也应纳入安装与原生集成核对。
 
 Skia 适合做二维后端，但不要把 Folia 原版 WebGL Shader 自动翻译成 Skia Runtime Effect 并假定视觉等价。两者的坐标、采样、纹理、混合、色彩空间和执行管线不同。只有逐项确认语义后才可迁移。
+
+**现状修正（2026-12-02）：** 本节写于 Skia 使用面尚未核实的阶段。现在的实测是——Skia 1.5.0 已是现役二维后端（25 个源文件 import，沉浸层 9 处 `<Canvas>`），12 个 Folia 档中 10 档走 Skia；原生 GLES 也已有 `GlesLumiereView`（870 行，TextureView + EGL14 + GLES30，上游绘光 uniform 全保留）。因此“是否引入 Skia / 是否从零建 GLES”不再是待决问题；待决的是“哪些档由哪条后端承担”和“何时把 PoC 泛化成 Host”。
+
+**版本补记：** 上游 Pixi 为 8.21.x、three 为 0.185.x、R3F 为 9.8.x；Pixi v8 自身可在 WebGL/WebGPU 间选择，迁移时以原版实际启用的后端为准，不得默认按 v7 语义处理。
 
 ### Google Filament：三维场景候选
 
@@ -653,7 +745,7 @@ libGDX 和 Rajawali 都提供了成熟的 Android 图形能力，但它们的整
 - [Android OpenGL ES 环境与 GLSurfaceView](https://developer.android.com/develop/ui/views/graphics/opengl/environment)
 - [Android OpenGL ES 版本与设备能力说明](https://developer.android.com/develop/ui/views/graphics/opengl/about-opengl)
 
-本节依据对 `xunwulove/JiyueJie` 仓库 `main` 分支的实际文件读取结果补充。核查范围包括 `package.json` 与 `android/gradle.properties`；这是依赖声明和 Android 架构配置层面的事实，不等于已经证明相关库在业务页面或原生渲染代码中实际运行。
+本节依据对 `xunwulove/JiyueJie` 仓库的**实际文件读取**补充。核查范围包括 `package.json`、`android/gradle.properties` 与 `android/app/src/main/java`。注意两点：当前开发在 `feature/playpage-styles` 分支，`main` 口径可能滞后，本次以工作区代码为准；下表只证明“声明与代码存在”，运行链路以“现状基线”的实测为准。
 
 **已确认的项目配置：**
 
@@ -691,6 +783,8 @@ libGDX 和 Rajawali 都提供了成熟的 Android 图形能力，但它们的整
 5. Android 源码中是否已有 GLSurfaceView、EGL、SurfaceTexture、OpenGL shader 或自定义 RenderThread；
 6. 当前项目是否已有 MCU 或其他动态色彩角色算法。
 
+以上第 1、2、5 项已由 2026-12-02 核查关闭：锁文件解析为 Skia 1.5.0；沉浸层与业务组件已在大量使用 Skia；原生已有 EGL/GLES/TextureView/自定义渲染线程（`GlesLumiereView.kt`）。第 3、4、6 项仍待核实（image-colors 的调用点、Gradle 侧渲染依赖清单、MCU 等价实现）。
+
 此前 GitHub 代码搜索没有返回相关命中，不能据此推断这些实现不存在。后续应通过读取锁文件、源码 import/调用点、Gradle 依赖和 Android 原生目录进行定点核实。
 
 **对实施顺序的修正：**
@@ -704,13 +798,13 @@ libGDX 和 Rajawali 都提供了成熟的 Android 图形能力，但它们的整
 
 本节结论：**极悦界并非从零开始准备二维绘制和封面取色依赖。Skia 与 image-colors 已经出现在项目依赖声明中；下一步的价值在于核实并利用现有能力，而不是重复安装。** 但在完成锁文件和源码调用点核查前，不得把“依赖已声明”夸大为“基础设施已集成完成”。
 
-## 6. 歌曲自动取色与动态配色
+## 6. 歌曲自动取色与动态配色（可选，默认不建设）
 
 ### 是否有必要
 
-**有必要，而且建议作为沉浸播放页的共享基础设施建设。**
+**本节定性（2026-12-02 修订）：可选能力，默认不建设，是否启用交项目方决策。** 极悦界当前产品口径是椒盐固定主题（SaltBlue，UI 配色不随封面变化），与“封面驱动整套语义色”直接冲突；已有 `stagePalette` 双主题对比度门槛（4.5 / 2.6 / 3.2 / 2.0）承担可读性。若项目方后续决定启用封面主题，再按本节流程实施；在此之前，本节只保留“角色分层 + 对比度”作为验收底线，不新增 Palette/MCU 依赖。
 
-用户希望不同歌曲进入沉浸播放页时，界面能根据歌曲封面自动形成协调的色彩氛围；同时歌词、进度、按钮、装饰图形、动态高亮等组件之间必须有足够区分，不能全部落在相近颜色上，导致层次不清或看不清。
+若启用，目标是：不同歌曲进入沉浸播放页时，界面能根据封面形成协调氛围；同时歌词、进度、按钮、装饰图形、动态高亮之间必须有足够区分，不能全部落在相近颜色上。**这条与椒盐固定主题互斥，启用需项目方明确改口径。**
 
 仅仅从封面提取一个 dominant color 并将其应用到所有组件，是错误的做法。这样很容易产生：
 - 所有组件色相接近，视觉层级消失；
@@ -852,33 +946,15 @@ Folia 某些模式可能具有明确的原版配色、场景色彩和材质色�
 
 | 阶段 | 工作内容 | 阶段出口条件 |
 |---|---|---|
-| 0：现状与源码差距盘点 | 盘点 18 种模式和现有移植成果；核查现有 Skia/Canvas、Surface/EGL/GLES、播放器/PCM 链路 | 形成有代码证据的现状表、风险和待用户决策项；不重复已有充分审计 |
-| 1：最小 Native Host 闭环 | 一个主要动态 Surface、EGL/GL 线程所有权、帧请求、基础 Shader/Texture/Buffer、Surface/context 生命周期 | 页面叠层、前后台、旋转、销毁/重建等关键生命周期通过；确认 SurfaceView/TextureView 方案 |
-| 2：复杂代表效果端到端 PoC | 选取源码依赖复杂且能覆盖实际渲染难点的 Folia 模式，贯通资源、场景、Pass、反馈/粒子或 3D（按该模式真实需求） | 证明统一 Host/Runtime/GLES 合成链可承载真实复杂效果；不能仅以简单 Shader Demo 作为出口 |
-| 3：按证据补齐共享基础设施 | 根据代表效果和已审计模式补齐 RenderGraph、FBO、Texture Pool、Shader Cache、Blend/Mask/Filter、批处理等 | 基础设施均有真实 Folia 使用方，不提前建设未使用的通用引擎功能 |
-| 4：二维资产与统一合成 | 验证 Skia/Android Canvas 离屏绘制、字形/字体、纹理上传或 GPU 互操作；动态画面最终进入统一 GLES 合成 | 文字、透明度、字体度量和合成正确；不默认增加第二动态 Surface |
-| 5：媒体时钟与音频链路 | 接入播放器媒体时钟、歌词时间轴、状态切换；核实 PCM 数据实际路径后再接入 FFT | seek/pause/buffer/倍速/切歌正确；音频分析不阻塞音频输出线程，延迟可测量 |
-| 6：逐模式迁移与设备验收 | 按真实依赖迁移其余模式；进行风险驱动的 GPU/设备、性能、内存和长时间播放检查 | 模式状态、已知差异、设备边界、性能证据和发布检查完成 |
+| 0：盘点和现状（已完成） | 18 档覆盖、Skia 使用面、GLES PoC、播放器/PCM 链路 | 现状基线表（见“现状基线”）；不重复已有审计 |
+| 1：目标 B 第一刀—2D 档单 Surface | 花火 7 Canvas → 1 Canvas；图层顺序/透明度等价 | 装机 CPU、janky、帧时间前后对照；视觉无回归 |
+| 2：目标 B 第二刀—GLES 档单 Surface | `GlesLumiereView` 泛化为单档 Host（一个 Surface/一个 GL 线程）；lumiere 真光场 1:1 | 生命周期（叠层/前后台/旋转/重建）通过；真光场与上游关键帧对照 |
+| 3：音频链路 | PCM 取数（AudioProcessor/Visualizer）、原生 FFT、时间戳与 generationId | 不阻塞音频输出线程；FFT 数值与延迟可测；`bass` 不再写死 |
+| 4：按证据补基础设施 | 只补第 2、3 步真实用到的 Pass/FBO/纹理池/Program 缓存 | 每个基础设施都有真实使用方 |
+| 5：其余 GLSL 档 | sonnet 后处理 → nebbia → tempera，逐档接 GLES | 每档独立验收，视觉与性能同批取证 |
+| 6：3D 档与逐档设备验收 | diorama/metaphor/machi 最小 Scene 层；全档设备矩阵与长播 | 模式状态、差异、设备边界、性能证据完成 |
 
 | 风险 | 影响 | 控制措施 |
-
-### 目标设备性能预算与兼容性判定
-
-性能目标不得只写“流畅”或“低占用”，也不得在未测量前宣称达标。先在真实目标设备建立基线，再确定预算。记录设备型号、SoC/GPU、Android 版本、系统构建号、GLES/Vulkan 能力、分辨率/刷新率、渲染分辨率/DPR、模式和播放状态。
-
-必须采集或说明无法采集的指标：CPU/GPU 帧耗时分布（P50/P90/P95/P99）及超预算帧比例；掉帧比例和最长卡顿；Java/Kotlin Heap、Native Heap、Graphics/GPU 可观测占用及趋势；首次进入、资源加载、模式切换和切歌恢复耗时；连续播放时热状态和降频迹象。
-
-测量规则：
-1. 以当前沉浸播放页和已移植模式为基线，不与空白页面比较。
-2. 覆盖轻量、典型、最重模式，以及冷启动、稳定播放、切歌、seek、暂停恢复和长时间播放。
-3. 用帧时间分布而非平均 FPS 判断流畅度。60 FPS 单帧预算约 16.67 ms；其他刷新率按实际刷新周期计算。
-4. 分别观察 UI/JS、音频分析、资源解码、GL CPU 提交和 GPU 执行；音频输出线程不得等待 FFT、解码或 GPU。
-5. 多轮测量建立波动范围，不以单次最佳成绩作为验收。
-6. 观察切换后资源释放、Surface/context 重建后的重复分配和持续内存增长。
-7. 选择不同 GPU/驱动或较低能力设备做兼容抽查；若只承诺单一设备，明确边界。
-
-性能报告必须包含设备、系统、GPU/GLES、测试时长、模式、帧时间分位数、超预算帧、内存趋势、切换耗时和热状态。性能门槛由实测和产品目标共同确定。任何改变 Folia 可见效果的降级（粒子数、模糊质量、渲染分辨率、阴影、滤镜层数等）都必须记录并交用户确认。
-
 |---|---|---|
 | 只移植 shader，遗漏完整绘制链 | 视觉结果与原版差异明显 | 审计 camera、mesh、material、uniform、FBO、blend、depth、post-process 全链路 |
 | 自行重画图案或重做轨迹 | 只能做到相似，无法达到原版一致性 | 强制资产登记和 P0-P3 复用等级；P3 必须说明原因并通过对照验收 |
@@ -889,6 +965,24 @@ Folia 某些模式可能具有明确的原版配色、场景色彩和材质色�
 | 随机粒子不可复现 | 截图对比和回归难以稳定 | 固定随机 seed，提供 deterministic test mode |
 | 设备 GPU/字体差异 | 不同设备视觉偏差或性能不稳定 | 设备矩阵测试、记录差异、设置明确兼容级别 |
 | 自定义范围膨胀 | 开发复杂度增加，偏离“全局样式”定位 | 不建设复杂编辑器或参数面板；原版默认值直接采用，取舍项交由用户决定 |
+| 为“统一架构”重写已落地档 | 丢掉 12 档既有成果，工期与回归风险翻倍 | 后端按档分配；只有该档需要 GLSL/FBO/后处理时才迁 GLES，一次一档 |
+| 两套后端各起帧循环 | 双时钟、双 Surface，CPU 反升 | 一档一个调度入口；GLES 档一个 GL 线程；禁止并行 rAF/timer |
+| Surface 数量失控 | 固定成本不随内容缩小（花火 7 Canvas 即证） | 单档 ≤ 1 Surface 记账；新增必须给前后对照数据 |
+
+### 目标设备性能预算与兼容性判定（2026-12-02 改写）
+
+预算口径见 §4「性能预算与 CPU 口径」（现状基线 + 建议目标 + 三个杠杆），本节只定测量与报告方法，避免两处数值打架。
+
+测量规则：
+1. 以同版本、同曲目、同时段的改造前数据为基线，不与空白页面比较。
+2. 覆盖轻量/典型/最重档，以及冷启动、稳定播放、切歌、seek、暂停恢复与 30 分钟长播。
+3. 用帧时间分布（P50/P90/P95/P99）与超预算帧比例判断流畅度，不用平均 FPS；60 Hz 单帧预算约 16.67 ms，其他刷新率按实际周期算。
+4. 分层观察 UI/JS、音频分析、资源解码、GL CPU 提交与 GPU 执行；音频输出线程不得等待 FFT/解码/GPU。
+5. 多轮测量给波动范围，不以单次最佳成绩验收。
+6. 跟踪切档/切歌后的资源释放、Surface/Context 重建的重复分配与内存趋势。
+7. 至少两种 GPU/驱动组合（其一为低能力设备）；只承诺单设备时写明边界。
+
+报告必须含：设备与系统构建号、GPU renderer/GLES 版本、模式、分辨率/DPR、时长、帧时间分位数、超预算帧、Surface 数、内存趋势、切换耗时、热/降频状态。任何可见降级（粒子数、模糊质量、渲染分辨率、阴影、滤镜层数）单列并标“有条件通过”。
 
 - 所有开发在独立功能分支进行，不直接污染 main；WebView PoC 保留为历史研究分支。
 - 每个 PR 必须包含改动范围、对应 Folia 原始文件路径、复用等级、必要修改原因和视觉验证证据。
@@ -917,10 +1011,12 @@ Folia 某些模式可能具有明确的原版配色、场景色彩和材质色�
 
 - **单 Surface 与页面合成：** 验证 RN 控件叠加、Z-order、裁剪/圆角、透明度、页面转场、缩放/旋转、前后台和 Surface 重建；按实际方案比较 SurfaceView/TextureView，不以空白页面测试代替真实播放页。
 - **Skia/GLES 边界：** 验证 Skia 输出进入 GLES 的像素格式、预乘 Alpha、色彩空间、DPR、纹理方向、同步、资源所有权和释放；若采用 GPU 互操作，验证 Context 共享与同步栅栏；若采用离屏上传，测量上传频率、拷贝和内存成本。
-- **复杂效果闭环：** 至少选一个真实复杂 Folia 模式，验证完整图层、Pass 顺序、FBO 读写依赖、Feedback/Ping-Pong、Blend/Mask/Filter、粒子或 3D 能力（仅验证该模式实际使用的部分）。
+- **复杂效果闭环：** 至少选一个真实复杂 Folia 模式，验证完整图层、Pass 顺序、FBO 读写依赖、Feedback/Ping-Pong、Blend/Mask/Filter、粒子或 3D 能力（仅验证该模式实际使用的部分）。GLES 侧代表档定为 `lumiere`（已有 `GlesLumiereView` 基座，启动成本最低）；二维侧代表档为 `hanabi`。
 - **反馈动画时间：** 比较固定媒体时间、不同帧率和 seek 后重建结果；区分原版固有帧率依赖与迁移引入的偏差，不擅自改变原版行为。
 - **GL 线程与生命周期：** 验证所有 GL 调用在有效 Context 所属线程执行，覆盖 Surface 创建/销毁、Context 丢失、后台恢复、模式切换、资源预热和释放。
 - **音频链路：** 先确认实际 PCM 来源、输出路径、采样率/声道/格式和时间戳，再验证 FFT 数值及音画延迟；无法覆盖的播放路径必须明确标记。
+- **原版对照源（前置缺口）：** 像素级对照要求能跑起原版（Electron + 固定 commit/模式/配置/字体/封面/PCM/seed/媒体时间）并产出固定视口的关键帧序列。当前只有源码参数表、没有原版帧序列，SSIM/差异热图流程暂时无法执行；这一前置条件不补齐，“1:1 通过”不能判定。
+- **性能同批采集：** 每批改动必须同时给 §4 预算表的对应项（CPU / janky / P95 / Surface 数 / 内存）。只有视觉证据、没有性能数据的批次，不得标记完成。
 
 必要验证保留以下底线：
 - 新接入的模式能正确加载默认资源并进入/退出播放状态；
@@ -1000,6 +1096,8 @@ GPU 驱动、字体栅格器和色彩管理可能造成跨设备像素差异。�
 
 产品范围约束：Folia 只作为极悦界沉浸播放页的一套全局样式，不建设复杂自定义编辑器或参数面板。默认采用 Folia 原版明确提供的默认形态和默认参数，不把所有内部参数暴露给用户。遇到 Folia 没有明确默认值、存在多个可选形态而项目尚未指定、或选择会明显改变产品体验的地方，必须整理选项、差异和建议，标记为“待用户决策”，先向用户确认，不得擅自决定。只有用户明确要求时才增加自定义能力。
 
+两个目标同等重要：**复刻保真** 与 **CPU/流畅**。每批改动都要同时交视觉证据与性能证据；不得以“统一架构”为由重写已经落地且有证据的档位；GLES 只在“该档需要原版 GLSL/FBO/后处理/3D”时启用，按档推进、一次一档；Surface 数、每帧跨线程往返、全屏半透明合成带宽三项必须记账。
+
 对尚未移植或确实需要改动的模式，沿完整依赖链追踪：
 效果入口/配置 → 资源加载 → 图片/纹理/字体 → geometry/mesh → camera/material → shader/uniform → 动画时间/轨迹/粒子参数 → render target → blend/depth/post-process → 最终合成。
 不要只摘取 shader 文件就宣称完成分析。
@@ -1017,7 +1115,8 @@ GPU 驱动、字体栅格器和色彩管理可能造成跨设备像素差异。�
 8. TrackPlayer/ExoPlayer 与 PCM/FFT 可行性审计；
 9. 统一渲染基础设施方案，明确 2D/GLES/3D 后端、资源管理、时间轴、线程模型和各模式复用关系；
 10. 只针对本轮变更与真实风险的必要检查项，不安排无差别重复验证；
-11. 风险、阻断项、待用户决策项和下一阶段实施计划。
+11. 风险、阻断项、待用户决策项和下一阶段实施计划；
+12. 本批 Surface 数 / CPU / janky / P95 / 内存的前后对照（缺此项视为未完成）。
 
 请区分“源码已确认”“根据代码推断”“尚未验证”。不得编造文件路径、API、复用比例或实机结果。先提交现状盘点和基础设施方案。对于用户已明确要求继续推进且依赖清晰的事项，可以按小批次实施；涉及产品默认形态或明显改变视觉效果的未决选择，必须先请用户决定。
 
@@ -1054,4 +1153,5 @@ GPU 驱动、字体栅格器和色彩管理可能造成跨设备像素差异。�
 - **渲染层面：** 完整绘制链路（几何、相机、材质、shader、纹理、混合、后处理）已验证。
 - **视觉层面：** 只对新实现、关键改动或出现问题的部分做必要对照；已有实现及其有效证据可以沿用，不要求无差别重复验证。
 - **产品范围层面：** Folia 作为沉浸播放页全局样式落地；默认形态已按原版默认值确定；所有无明确默认值或需要产品取舍的项目均有用户决策记录；未擅自扩展复杂自定义功能。
+- **性能层面（目标 B）：** 单档 Surface 数达标；CPU / janky / P95 / 内存趋势在预算内；切歌无持续增长；所有降级项均已记账并经确认。
 - **工程层面：** 有源码映射、回归测试、性能数据、兼容矩阵和已知差异记录。
